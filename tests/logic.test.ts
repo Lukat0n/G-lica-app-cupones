@@ -150,3 +150,19 @@ test("recomendaciones: nunca algo ya comprado, primero complementos", () => {
   // ya compró todo lo disponible -> nada (las medias sin stock y excluidas nunca)
   assert.equal(elegirRecomendacion(cat, new Set(["ROD", "TOB", "LUM", "CER"]), cfg, ["ROD"]), null);
 });
+
+import { claveDireccion, vanJuntas } from "../supabase/functions/_shared/agrupar.ts";
+
+Deno.test("envíos juntos: misma dirección y sin armar", () => {
+  const base = { contact_email: "Lucas@Mail.com", status: "open", payment_status: "paid", shipping_status: "unpacked",
+    shipping_pickup_type: "ship", shipping_address: { address: "Forest", number: "415", floor: "10 B", zipcode: "1425" } };
+  const a = { ...base, id: 1 };
+  const b = { ...base, id: 2, contact_email: "lucas@mail.com", shipping_address: { address: "FOREST ", number: "415", floor: "10b", zipcode: "1425" } };
+  if (claveDireccion(a) !== claveDireccion(b)) throw new Error("dirección normalizada distinta");
+  if (!vanJuntas(a, b)) throw new Error("deberían ir juntas");
+  if (vanJuntas(a, { ...b, shipping_address: { address: "Otra", number: "1", zipcode: "3103" } })) throw new Error("otra dirección (regalo)");
+  if (vanJuntas(a, { ...b, shipping_status: "packed" })) throw new Error("ya armada");
+  if (vanJuntas(a, { ...b, shipping_pickup_type: "pickup" })) throw new Error("retiro");
+  if (vanJuntas(a, { ...b, payment_status: "pending" })) throw new Error("sin pagar");
+  if (vanJuntas(a, { ...b, contact_email: "otro@mail.com" })) throw new Error("otro cliente");
+});

@@ -3,6 +3,7 @@
 import { db, firmaValida, TN } from "../_shared/tiendanube.ts";
 import { anularPorCancelacion, crearCuponParaOrden, registrarPagoBorrador, registrarUso } from "../_shared/cupones.ts";
 import { borrarBorradores } from "./comprar.ts";
+import { agruparSiCorresponde } from "../_shared/agrupar.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
@@ -16,7 +17,8 @@ async function procesar(ev: { store_id: number; event: string; id: number }) {
       for (const id of await registrarUso(storeId, order)) await borrarBorradores(storeId, id).catch(() => {});
       // ¿pagó un checkout armado con "Comprarla con mi saldo"? => ese saldo queda usado
       await registrarPagoBorrador(storeId, order);
-      await crearCuponParaOrden(storeId, ev.id); // saldo nuevo por esta compra
+      await crearCuponParaOrden(storeId, ev.id).catch((e) => console.error("cupon", ev.id, e)); // saldo nuevo por esta compra
+      await agruparSiCorresponde(storeId, order).catch((e) => console.error("agrupar", ev.id, e)); // envíos juntos
       break;
     }
     case "order/cancelled":

@@ -8,7 +8,8 @@ import { db, TN } from "../_shared/tiendanube.ts";
 import { cargarConfig, type Config, crearCuponPrueba } from "../_shared/cupones.ts";
 import { type Cupon, enviarMail, htmlMail, linkSaldo, type Reco, textos, type Tipo, variables } from "../_shared/avisos.ts";
 import { catalogo, elegirRecomendacion } from "../_shared/recomendar.ts";
-import { calcularVencimiento, hoyAR, pesos, sumarDias } from "../_shared/logic.ts";
+import { calcularVencimiento, hoyAR, pesos, sumarDias, telefonoAR } from "../_shared/logic.ts";
+import { PLANTILLAS, waConfigurado, waPlantilla } from "../_shared/whatsapp.ts";
 import { plantilla, TEXTOS_DEFAULT, textosEfectivos } from "../_shared/textos.ts";
 
 const CORS = {
@@ -22,7 +23,7 @@ const json = (b: unknown, status = 200) =>
 const CAMPOS_EDITABLES = [
   "activa", "dias_validez", "vencimiento_modo", "vencimiento_fecha", "base_monto", "combina_con_promos",
   "recordatorios", "aviso_inicial_email", "aviso_inicial_whatsapp", "slot_checkout", "url_tienda", "textos",
-  "recomendaciones", "saldo_en_compras_con_saldo",
+  "recomendaciones", "saldo_en_compras_con_saldo", "agrupar_activo", "agrupar_whatsapp", "agrupar_aviso_cliente",
 ] as const;
 
 async function tiendaId(): Promise<number> {
@@ -75,16 +76,19 @@ export async function panel(req: Request, ruta: string): Promise<Response> {
   try {
     if (ruta === "panel-datos") {
       const { cfg, escalas } = await cargarConfig(storeId);
-      const [{ data: resumen }, { data: ultimos }] = await Promise.all([
+      const [{ data: resumen }, { data: ultimos }, { data: agrupaciones }] = await Promise.all([
         s.from("resumen_cupones").select("*").eq("store_id", storeId).maybeSingle(),
         s.from("cupones").select("order_number,monto_base,monto_cupon,codigo,vence_el,estado,cliente_nombre,creado_en")
           .eq("store_id", storeId).not("estado", "in", "(creando,prueba)").order("creado_en", { ascending: false }).limit(50),
+        s.from("agrupaciones").select("principal_number,secundaria_number,cliente_nombre,cliente_email,creado_en")
+          .eq("store_id", storeId).order("creado_en", { ascending: false }).limit(30),
       ]);
       const { data: escalasFull } = await s.from("escalas").select("desde,hasta,monto_cupon,compra_minima")
         .eq("store_id", storeId).order("desde");
       return json({
         cfg, escalas: escalasFull ?? escalas, textos_default: TEXTOS_DEFAULT,
         textos: textosEfectivos(cfg.textos), resumen: resumen ?? {}, ultimos: ultimos ?? [],
+        agrupaciones: agrupaciones ?? [], whatsapp_listo: waConfigurado(),
       });
     }
 
@@ -157,6 +161,15 @@ export async function panel(req: Request, ruta: string): Promise<Response> {
         productos: cat.map((p) => ({ ...p, precio_txt: pesos(p.precio) })),
         recomendaciones: cfg.recomendaciones ?? {},
       });
+    }
+
+    if (ruta === "panel-prueba-wa") {
+      const body = await req.json();
+      const tel = telefonoAR(body.telefono);
+      if (!tel) return json({ error: "Número inválido. Ej: 11 2636 8640" }, 400);
+      if (!waConfigurado()) return json({ error: "Falta conectar WhatsApp (WA_TOKEN y WA_PHONE_ID)" }, 400);
+      await waPlantilla(tel, PLANTILLAS.juntosArmado(), ["#31075 + #31076 (PRUEBA)", "Cliente de prueba", "1x Rodillera, 1x Tobillera", "#31075"]);
+      return json({ ok: true });
     }
 
     if (ruta === "panel-prueba") {

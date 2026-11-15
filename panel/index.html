@@ -101,6 +101,7 @@
     <button data-t="checkout">Página de pedido</button>
     <button data-t="recos">Recomendaciones</button>
     <button data-t="avisos">Recordatorios y WhatsApp</button>
+    <button data-t="juntos">Envíos juntos</button>
   </nav>
   <main>
 
@@ -251,6 +252,31 @@
         </div>
       </div>
     </section>
+
+    <!-- ENVÍOS JUNTOS -->
+    <section data-s="juntos" class="oculto">
+      <div class="grid2">
+        <div class="card">
+          <h2>Envíos juntos</h2>
+          <p class="ayuda">Si un cliente vuelve a comprar <b>a la misma dirección</b> y la compra anterior <b>todavía no se armó</b>, las dos salen en un solo paquete. Si es otra dirección (por ejemplo, un regalo) no se toca nada.</p>
+          <label class="toggle"><input type="checkbox" id="juntosOn"> Activar envíos juntos</label>
+          <label class="campo">WHATSAPP DE QUIEN ARMA LOS PAQUETES</label>
+          <input type="text" id="juntosWa" placeholder="Ej: 11 2636 8640">
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+            <button class="btn sec chico" onclick="probarWa()">Mandar WhatsApp de prueba</button>
+            <span class="muted" id="juntosWaRes" style="font-size:13px"></span>
+          </div>
+          <p class="ayuda" id="juntosWaEstado" style="margin-top:8px"></p>
+          <label class="toggle" style="margin-top:14px"><input type="checkbox" id="juntosCli"> Avisarle al cliente por mail y WhatsApp que va todo junto</label>
+          <h2 style="margin-top:22px">Qué hace la app</h2>
+          <p class="ayuda">1. Deja una nota en las dos ventas de Tiendanube: cuál lleva la etiqueta y cuál no.<br>2. Le manda un WhatsApp a quien arma (y un mail a hola@gelica.com.ar) con las ventas y los productos.<br>3. Le avisa al cliente que <b>no se canceló nada</b> y que recibe todo en un paquete.</p>
+        </div>
+        <div class="card">
+          <h2>Últimos envíos juntados</h2>
+          <div style="overflow:auto"><table class="tablas" id="juntosTabla"></table></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div class="barra">
@@ -343,6 +369,12 @@ function pintar(){
   $("slot").value = draft.slot_checkout;
   $("camposCheckout").innerHTML = CAMPOS_CHECKOUT.map(([k,l]) => campo(`checkout.${k}`, l, draft.textos.checkout[k])).join("");
   // avisos
+  $("juntosOn").checked = !!draft.agrupar_activo; $("juntosWa").value = draft.agrupar_whatsapp || "";
+  $("juntosCli").checked = draft.agrupar_aviso_cliente !== false;
+  $("juntosWaEstado").innerHTML = datos.whatsapp_listo ? "WhatsApp conectado." : "<b>WhatsApp todavía no está conectado.</b> Mientras tanto se avisa solo por mail.";
+  $("juntosTabla").innerHTML = `<thead><tr><th>LLEVA ETIQUETA</th><th>VA ADENTRO</th><th>CLIENTE</th><th>FECHA</th></tr></thead><tbody>` +
+    ((datos.agrupaciones || []).length ? datos.agrupaciones.map(a => `<tr><td><b>#${a.principal_number ?? ""}</b></td><td>#${a.secundaria_number ?? ""}</td><td>${esc(a.cliente_nombre || a.cliente_email)}</td><td>${esc(String(a.creado_en).slice(0,10))}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">Todavía no se juntó ningún envío.</td></tr>`) + "</tbody>";
   $("iniMail").checked = !!draft.aviso_inicial_email; $("iniWa").checked = !!draft.aviso_inicial_whatsapp;
   pintarRecs();
   document.querySelector('textarea[data-k=whatsapp_inicial]').value = draft.textos.whatsapp_inicial;
@@ -438,6 +470,14 @@ function pintarRecs(){
 function recSet(i,k,v){ draft.recordatorios[i][k] = v; marcar(true); pintarRecs(); }
 function agregarRec(){ draft.recordatorios.push({ dias_antes: 1, canal: "email" }); marcar(true); pintarRecs(); }
 $("iniMail").addEventListener("change", e => { draft.aviso_inicial_email = e.target.checked; marcar(true); });
+$("juntosOn").addEventListener("change", e => { draft.agrupar_activo = e.target.checked; marcar(true); });
+$("juntosWa").addEventListener("input", e => { draft.agrupar_whatsapp = e.target.value.trim() || null; marcar(true); });
+$("juntosCli").addEventListener("change", e => { draft.agrupar_aviso_cliente = e.target.checked; marcar(true); });
+async function probarWa(){
+  $("juntosWaRes").textContent = "Enviando…";
+  try { await api("panel-prueba-wa", { telefono: $("juntosWa").value }); $("juntosWaRes").textContent = "Enviado. Fijate el WhatsApp."; }
+  catch(e){ $("juntosWaRes").textContent = "Error: " + e.message; }
+}
 $("iniWa").addEventListener("change", e => { draft.aviso_inicial_whatsapp = e.target.checked; marcar(true); });
 $("slot").addEventListener("change", e => { draft.slot_checkout = e.target.value; marcar(true); pintarMock(); });
 

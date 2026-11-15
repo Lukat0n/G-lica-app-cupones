@@ -26,6 +26,9 @@ export type Config = {
   textos: Record<string, unknown>;
   recomendaciones: Record<string, unknown>;
   saldo_en_compras_con_saldo: boolean;
+  agrupar_activo?: boolean;
+  agrupar_whatsapp?: string | null;
+  agrupar_aviso_cliente?: boolean;
 };
 
 export async function cargarConfig(storeId: number): Promise<{ cfg: Config; escalas: Escala[] }> {

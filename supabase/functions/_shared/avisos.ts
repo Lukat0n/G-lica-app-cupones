@@ -5,6 +5,7 @@ import type { Config } from "./cupones.ts";
 import { type BloqueMail, plantilla, textosEfectivos } from "./textos.ts";
 import { catalogo, elegirRecomendacion, type Producto, productosComprados } from "./recomendar.ts";
 import { firmar } from "./firma.ts";
+import { PLANTILLAS, waConfigurado, waPlantilla } from "./whatsapp.ts";
 
 export type Cupon = {
   id: string; codigo: string; monto_cupon: number; compra_minima: number | null; vence_el: string;
@@ -219,13 +220,18 @@ export async function enviarMail(c: Cupon, cfg: Config, tipo: Tipo) {
   const reco = await recomendacionPara(c, cfg);
   const t = textos(c, cfg, tipo, reco);
   const html = htmlMail(c, cfg, tipo, reco);
+  await mandarMail(c.cliente_email, t.asunto, html,
+    `${t.titulo}\n\n${t.bajada}\n\n${t.caja_label}: ${t.v.monto}\n${t.caja_vence}\n\n${t.boton}: ${t.v.link}\n\n${t.codigo_linea}`);
+}
+
+/** Manda un mail desde hola@gelica.com.ar (Gmail) o Resend si está configurado. */
+export async function mandarMail(to: string, asunto: string, html: string, texto: string) {
   if (env("RESEND_API_KEY", true)) {
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        from: env("EMAIL_FROM"), to: [c.cliente_email], reply_to: env("EMAIL_REPLY_TO", true) || undefined,
-        subject: t.asunto, html,
+        from: env("EMAIL_FROM"), to: [to], reply_to: env("EMAIL_REPLY_TO", true) || undefined, subject: asunto, html,
       }),
     });
     if (!r.ok) throw new Error(`Resend ${r.status}: ${await r.text()}`);
@@ -233,59 +239,66 @@ export async function enviarMail(c: Cupon, cfg: Config, tipo: Tipo) {
   }
   const { default: nodemailer } = await import("npm:nodemailer@6.9.16");
   const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
+    host: "smtp.gmail.com", port: 465, secure: true,
     auth: { user: env("GMAIL_USER"), pass: env("GMAIL_APP_PASSWORD").replace(/\s/g, "") },
   });
-  await transporter.sendMail({
-    from: env("EMAIL_FROM"),
-    to: c.cliente_email,
-    subject: t.asunto,
-    html,
-    text: `${t.titulo}\n\n${t.bajada}\n\n${t.caja_label}: ${t.v.monto}\n${t.caja_vence}\n\n${t.boton}: ${t.v.link}\n\n${t.codigo_linea}`,
-  });
+  await transporter.sendMail({ from: env("EMAIL_FROM"), to, subject: asunto, html, text: texto });
 }
 
-/**
- * Le avisa al bot de WhatsApp. Tu amigo recibe este JSON en su endpoint y manda el mensaje.
- * `mensaje` ya viene armado; si su bot usa plantillas aprobadas de Meta, puede usar los campos sueltos.
- */
+/** Mail simple con la estética de la marca (para avisos que no son de saldo). */
+export function marcoMail(etiqueta: string, titulo: string, parrafos: string[], web: string): string {
+  const ps = parrafos.map((p) => `<p style="font-size:16px;line-height:1.55;color:${GRIS};margin:0 0 14px">${p}</p>`).join("");
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@600;700&family=Zalando+Sans:wght@400;600&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${NEUTRO};font-family:${ZALANDO};color:${TINTA}">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${NEUTRO};padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#FFFFFF;border-radius:16px;overflow:hidden">
+  <tr><td align="center" style="background:${CELESTE};padding:28px 24px 22px">
+    <img src="${LOGO_BLANCO}" alt="GELICA" width="190" style="display:block;width:190px;max-width:60%;height:auto;border:0;color:#FFFFFF;font-family:Arial,sans-serif;font-size:28px;font-weight:bold">
+    <div style="font-family:${ZALANDO};color:#FFFFFF;font-size:14px;margin-top:8px">Alivio cuando más lo necesitás</div>
+  </td></tr>
+  <tr><td style="padding:32px 40px 18px">
+    <span style="display:inline-block;background:${HIELO};color:${CELESTE};font-family:${LEXEND};font-weight:700;font-size:12px;letter-spacing:1.5px;padding:7px 14px;border-radius:999px">${etiqueta}</span>
+    <h1 style="font-family:${LEXEND};font-weight:700;font-size:26px;line-height:1.25;color:${TINTA};margin:18px 0 14px">${titulo}</h1>
+    ${ps}
+  </td></tr>
+  <tr><td align="center" style="border-top:1px solid #E6EBEF;padding:20px 24px 26px;font-size:13px;line-height:1.7;color:${GRIS}">
+    <a href="mailto:hola@gelica.com.ar" style="color:${GRIS};text-decoration:none">hola@gelica.com.ar</a> · ${web} · <a href="https://www.instagram.com/gelica.ar" style="color:${GRIS};text-decoration:none">@gelica.ar</a>
+  </td></tr>
+</table></td></tr></table></body></html>`;
+}
+
 async function enviarWhatsapp(c: Cupon, cfg: Config, tipo: Tipo) {
-  const url = env("WHATSAPP_WEBHOOK_URL", true);
-  if (!url) throw new Error("WHATSAPP_WEBHOOK_URL no configurada");
   if (!c.cliente_telefono) throw new Error("sin teléfono");
   const t = textos(c, cfg, tipo);
+  if (waConfigurado()) {
+    // WhatsApp propio (API oficial de Meta, con plantillas aprobadas)
+    const nombre = c.cliente_nombre || "";
+    if (tipo === "inicial") {
+      await waPlantilla(c.cliente_telefono, PLANTILLAS.saldo(), [nombre || "de nuevo", t.v.monto, t.v.vence, t.v.link]);
+    } else {
+      await waPlantilla(c.cliente_telefono, PLANTILLAS.recordatorio(), [nombre || "de nuevo", t.v.dias_txt, t.v.monto, t.v.link]);
+    }
+    return;
+  }
+  const url = env("WHATSAPP_WEBHOOK_URL", true);
+  if (!url) throw new Error("WhatsApp no configurado");
   const r = await fetch(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env("WHATSAPP_WEBHOOK_SECRET", true)}`,
-    },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${env("WHATSAPP_WEBHOOK_SECRET", true)}` },
     body: JSON.stringify({
-      evento: tipo === "inicial" ? "cupon_creado" : "cupon_por_vencer",
-      tipo,
-      telefono: c.cliente_telefono, // 549XXXXXXXXXX (o el número tal cual lo cargó el cliente si no se pudo normalizar)
-      nombre: c.cliente_nombre,
-      codigo: c.codigo,
-      monto: c.monto_cupon,
-      monto_texto: t.v.monto,
-      vence_el: c.vence_el,
-      vence_texto: t.v.vence,
-      dias_restantes: Number(t.v.dias),
-      link: t.v.link,
-      mensaje: t.whatsapp,
-      id_unico: `${c.id}:${tipo}`, // para que el bot descarte duplicados
+      evento: tipo === "inicial" ? "cupon_creado" : "cupon_por_vencer", tipo, telefono: c.cliente_telefono,
+      nombre: c.cliente_nombre, codigo: c.codigo, monto: c.monto_cupon, monto_texto: t.v.monto, vence_el: c.vence_el,
+      vence_texto: t.v.vence, dias_restantes: Number(t.v.dias), link: t.v.link, mensaje: t.whatsapp, id_unico: `${c.id}:${tipo}`,
     }),
   });
   if (!r.ok) throw new Error(`Bot WhatsApp ${r.status}: ${await r.text()}`);
 }
 
-/** Envía un aviso una sola vez por (cupón, tipo, canal). */
 export async function avisar(c: Cupon, cfg: Config, tipo: Tipo, canal: "email" | "whatsapp") {
   // Canal todavía no configurado: no registramos nada
   if (canal === "email" && !env("RESEND_API_KEY", true) && !env("GMAIL_APP_PASSWORD", true)) return;
-  if (canal === "whatsapp" && !env("WHATSAPP_WEBHOOK_URL", true)) return;
+  if (canal === "whatsapp" && !waConfigurado() && !env("WHATSAPP_WEBHOOK_URL", true)) return;
   const s = db();
   // reservamos el registro primero: si ya existe, ya se mandó (o se está mandando)
   const ins = await s.from("avisos").insert({ cupon_id: c.id, tipo, canal }).select("id").single();
