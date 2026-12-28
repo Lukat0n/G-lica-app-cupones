@@ -144,6 +144,26 @@ La app hace un `POST` a `WHATSAPP_WEBHOOK_URL` con el header `Authorization: Bea
 - Si un webhook se pierde, el proceso diario crea los cupones de las órdenes pagadas en los últimos 2 días que hayan quedado sin cupón.
 - Las órdenes de **Mercado Libre** no generan cupón (editable en `origenes_excluidos`).
 
+## Avisos de envío (Correo Argentino)
+
+La función `envios` revisa cada hora (de 9 a 20 h) los envíos despachados por Envío Nube con Correo Argentino:
+
+| Cuándo | WhatsApp al cliente |
+|---|---|
+| Visita fallida (menos de 36 h) | No pudieron entregarlo + tel. del correo |
+| Llega a sucursal | Dónde, hasta qué día y qué llevar |
+| Faltan 3 días hábiles | Recordatorio |
+| Último día | "Hoy es el último día" |
+
+Además, cada mañana hábil a las 8:30 manda un mail al equipo con lo que está en sucursal y un link para escribirle a cada cliente.
+
+- En `configuracion`: `envios_whatsapp` (apagado por defecto), `envios_mail_diario`, `envios_mail_a`, `envios_dias_sucursal` (5 días hábiles).
+- Los textos están en `docs/plantillas-whatsapp-envios.md`.
+- Tabla `feriados`: agregar los días puente cuando salgan por decreto.
+- `envios` y `avisos_envio`: estado de cada paquete y cada WhatsApp mandado.
+
+---
+
 ## Tests
-`node --test tests/logic.test.ts`: escalas (con bordes), calendario de recordatorios, códigos, teléfonos y fechas.
+`deno test -A tests/`: escalas (con bordes), calendario de recordatorios, códigos, teléfonos y fechas.
 La carpeta `preview/` tiene cómo se ven los mails.

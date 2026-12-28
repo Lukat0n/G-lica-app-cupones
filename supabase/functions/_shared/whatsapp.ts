@@ -10,12 +10,21 @@ export const PLANTILLAS = {
   juntosArmado: () => env("WA_TPL_JUNTOS_ARMADO", true) || "gelica_armar_junto",
 };
 
+// Avisos de envío: los textos están en docs/plantillas-whatsapp-envios.md
+export const PLANTILLAS_ENVIO = {
+  visita_fallida: "gelica_envio_visita_fallida",
+  en_sucursal: "gelica_envio_en_sucursal",
+  quedan_dias: "gelica_envio_quedan_dias",
+  ultimo_dia: "gelica_envio_ultimo_dia",
+};
+
 export const waConfigurado = () => !!env("WA_TOKEN", true) && !!env("WA_PHONE_ID", true);
 
 // Las variables de plantilla no aceptan saltos de línea ni muchos espacios seguidos, y no pueden ir vacías.
 const limpiar = (s: string) => String(s ?? "").replace(/[\r\n\t]+/g, " · ").replace(/ {2,}/g, " ").trim() || "-";
 
-export async function waPlantilla(telefono: string, plantilla: string, params: string[]) {
+/** `boton`: parte variable del link del botón, si la plantilla tiene uno. */
+export async function waPlantilla(telefono: string, plantilla: string, params: string[], boton?: string) {
   if (!waConfigurado()) throw new Error("WhatsApp no configurado (faltan WA_TOKEN / WA_PHONE_ID)");
   const r = await fetch(`https://graph.facebook.com/v21.0/${env("WA_PHONE_ID")}/messages`, {
     method: "POST",
@@ -27,9 +36,10 @@ export async function waPlantilla(telefono: string, plantilla: string, params: s
       template: {
         name: plantilla,
         language: { code: env("WA_LANG", true) || "es_AR" },
-        components: params.length
-          ? [{ type: "body", parameters: params.map((p) => ({ type: "text", text: limpiar(p) })) }]
-          : [],
+        components: [
+          ...(params.length ? [{ type: "body", parameters: params.map((p) => ({ type: "text", text: limpiar(p) })) }] : []),
+          ...(boton ? [{ type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: boton }] }] : []),
+        ],
       },
     }),
   });
