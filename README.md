@@ -164,6 +164,18 @@ Además, cada mañana hábil a las 8:30 manda un mail al equipo con lo que está
 
 ---
 
+## Llegadas (paquetes que vuelven)
+
+Página `panel/llegadas.html`, pensada para el celular del depósito y para soporte. Usa la función `llegadas`.
+
+- Se cargan una o varias fotos. El teléfono lee el código de barras o el número de pedido (sin servicios pagos) y la función lo busca en Tiendanube.
+- Si está claro qué pedido es, se guarda solo. Si no, pregunta. También se puede guardar sin identificar y asignarlo después.
+- **Llegaron**: pendientes, con foto, motivo, nota y botón de WhatsApp. **Por llegar**: lo que el correo marcó como devuelto y todavía no se cargó. **Resueltos**: historial.
+- Clave propia del equipo: se crea desde la misma página con la clave del panel de cupones.
+- Las fotos quedan en el bucket privado `llegadas` de Supabase y se ven con links que vencen en 1 hora.
+
+---
+
 ## Tests
 `deno test -A tests/`: escalas (con bordes), calendario de recordatorios, códigos, teléfonos y fechas.
 La carpeta `preview/` tiene cómo se ven los mails.
