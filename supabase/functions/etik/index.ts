@@ -60,7 +60,7 @@ async function contenidos(storeId: number, b: any) {
       const o = r.find((x) => Number(x.number) === n);
       if (!o) return;
       pedidos[n] = (o.products ?? []).map((p: any) => ({ name: p.name, variant_values: p.variant_values, quantity: Number(p.quantity) || 1 }));
-      fechas[n] = o.created_at;
+      fechas[n] = new Date(o.created_at).toISOString(); // Tiendanube la manda con +0000, que Safari no entiende
       if (o.status === "cancelled") cancelados.push(n);
     }));
   }
