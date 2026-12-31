@@ -4,7 +4,11 @@
 //   contenidos     { ordenes }        -> productos, fecha y si está cancelado cada pedido (hasta 40 por vez)
 //   productos                         -> catálogo, con el nombre tal como figura en los pedidos
 //   codigos        { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
-//   prioridad      { numero, quitar } -> marca o desmarca un pedido como PRIORIDAD
+//   prioridad      { numero, quitar, avisar } -> marca o desmarca un pedido como PRIORIDAD (avisar: si su etiqueta ya se
+//                  imprimió, deja un aviso)
+//   avisos                            -> pendientes y los hechos de los últimos 2 días
+//   aviso          { numero, texto, prioridad } -> deja un aviso a logística (con número de pedido, con texto o con los dos)
+//   aviso-hecho    { id, deshacer }
 //   suelta         { pdf, contenido, referencia, order_number, prioridad, claves, espera, fecha } -> guarda una etiqueta
 //                  (claves: códigos que la identifican; espera: no hay stock)
 //   suelta-cambiar { id, prioridad } o { id, reponer: true } -> reponer: vuelve a salir en el próximo PDF
@@ -123,13 +127,73 @@ async function prioridad(storeId: number, b: any) {
     if (error) throw error;
     return json({ ok: true });
   }
+  const o = await buscarPedido(storeId, n);
+  if (!o) return json({ error: `No encontré el pedido #${n} en Tiendanube` }, 404);
+  // Si la etiqueta ya se imprimió, no va a decir PRIORIDAD: se avisa aparte y no queda como pendiente de imprimir
+  const avisado = !!b.avisar && o.impresa && !o.aviso;
+  await marcarPrioridad(storeId, o, avisado);
+  if (avisado) await guardarAviso(storeId, o, null, true);
+  return json({ order_number: n, cliente_nombre: o.cliente_nombre, aviso: o.aviso, avisado, empaquetado: !o.aviso && !avisado && o.empaquetado });
+}
+
+type Pedido = { order_number: number; cliente_nombre: string | null; productos: string | null; aviso: string | null; empaquetado: boolean; impresa: boolean };
+
+async function buscarPedido(storeId: number, n: number): Promise<Pedido | null> {
   const tn = await TN.para(storeId), p = await pedidoPorNumero(tn, n);
-  if (!p) return json({ error: `No encontré el pedido #${n} en Tiendanube` }, 404);
-  const { cliente_nombre } = datosPedido(p);
-  const { error } = await db().from("pedidos_prioridad")
-    .upsert({ store_id: storeId, order_number: n, cliente_nombre, impresa_en: null }, { onConflict: "store_id,order_number" });
+  if (!p) return null;
+  const [o, salio] = await Promise.all([
+    tn.req("GET", `/orders/${p.id}?fields=id,status,shipping_status`),
+    db().from("etik_salidas").select("clave").eq("store_id", storeId).eq("order_number", n).limit(1),
+  ]);
+  if (salio.error) throw salio.error;
+  const { cliente_nombre, productos } = datosPedido(p);
+  // "unshipped" es empaquetado y sin despachar. Se marca al sacar el código, así que no asegura que esté impresa.
+  return { order_number: n, cliente_nombre, productos, aviso: avisoPrioridad(o), empaquetado: o.shipping_status === "unshipped", impresa: salio.data.length > 0 };
+}
+
+async function marcarPrioridad(storeId: number, o: Pedido, impresa: boolean) {
+  const { error } = await db().from("pedidos_prioridad").upsert(
+    { store_id: storeId, order_number: o.order_number, cliente_nombre: o.cliente_nombre, impresa_en: impresa ? ahora() : null }, { onConflict: "store_id,order_number" });
   if (error) throw error;
-  return json({ order_number: n, cliente_nombre, aviso: avisoPrioridad(await tn.req("GET", `/orders/${p.id}?fields=id,status,shipping_status`)) });
+}
+
+/** Un solo aviso pendiente por pedido: si ya había uno, se actualiza. */
+async function guardarAviso(storeId: number, o: Pedido | null, mensaje: string | null, prioridad: boolean) {
+  const s = db(), datos = { cliente_nombre: o?.cliente_nombre ?? null, productos: o?.productos ?? null, texto: mensaje, prioridad, creado_en: ahora() };
+  if (o) {
+    const { data, error } = await s.from("etik_avisos").update(datos).eq("store_id", storeId).eq("order_number", o.order_number).is("hecho_en", null).select("id");
+    if (error) throw error;
+    if (data.length) return;
+  }
+  const { error } = await s.from("etik_avisos").insert({ store_id: storeId, order_number: o?.order_number ?? null, ...datos });
+  if (error && error.code !== "23505") throw error; // 23505: lo acaba de crear otra compu
+}
+
+async function aviso(storeId: number, b: any) {
+  const n = numero(b.numero), mensaje = texto(b.texto, 300);
+  if (!n && !mensaje) return json({ error: "Poné un número de pedido o un mensaje" }, 400);
+  const o = n ? await buscarPedido(storeId, n) : null;
+  if (n && !o) return json({ error: `No encontré el pedido #${n} en Tiendanube` }, 404);
+  const prioridad = !!o && b.prioridad !== false;
+  // Si todavía no se imprimió, además sale primero en el PDF con PRIORIDAD escrito
+  if (prioridad && o) await marcarPrioridad(storeId, o, o.impresa || o.empaquetado);
+  await guardarAviso(storeId, o, mensaje, prioridad);
+  return json({ ok: true, aviso: o?.aviso ?? null });
+}
+
+async function avisos(storeId: number) {
+  const desde = new Date(Date.now() - 2 * 864e5).toISOString();
+  const { data, error } = await db().from("etik_avisos").select("id,order_number,cliente_nombre,productos,texto,prioridad,creado_en,hecho_en")
+    .eq("store_id", storeId).or(`hecho_en.is.null,hecho_en.gte.${desde}`).order("creado_en").limit(500);
+  if (error) throw error;
+  return json({ avisos: data });
+}
+
+async function avisoHecho(storeId: number, b: any) {
+  const { data, error } = await db().from("etik_avisos").update({ hecho_en: b.deshacer ? null : ahora() }).eq("store_id", storeId).eq("id", String(b.id)).select("id").maybeSingle();
+  if (error?.code === "23505") return json({ error: "Ese pedido ya tiene otro aviso pendiente" }, 409);
+  if (error) throw error;
+  return data ? json({ ok: true }) : json({ error: "Ese aviso ya no está" }, 404);
 }
 
 async function suelta(storeId: number, b: any) {
@@ -180,7 +244,7 @@ async function listo(storeId: number, b: any) {
   for (const r of rs) if (r?.error) throw r.error;
   const salidas = lista(b.salidas).flatMap((x: any) => {
     const clave = texto(x?.clave, 80), { contenido } = validarContenido(x?.contenido);
-    return clave && contenido ? [{ clave, contenido }] : [];
+    return clave && contenido ? [{ clave, contenido, orden: numero(x?.orden) }] : [];
   });
   if (salidas.length) {
     const { error } = await db().rpc("etik_registrar_salidas", { p_store: storeId, p_salidas: salidas });
@@ -205,6 +269,9 @@ Deno.serve(async (req) => {
       case "POST productos": return await productos(storeId);
       case "POST codigos": return await codigos(storeId, b);
       case "POST prioridad": return await prioridad(storeId, b);
+      case "POST avisos": return await avisos(storeId);
+      case "POST aviso": return await aviso(storeId, b);
+      case "POST aviso-hecho": return await avisoHecho(storeId, b);
       case "POST suelta": return await suelta(storeId, b);
       case "POST suelta-cambiar": return await cambiar(storeId, b);
       case "POST suelta-quitar": return await quitar(storeId, b);
