@@ -1,7 +1,8 @@
 // Lo que ETIK comparte entre todo el equipo. Header x-panel-key, igual que Llegadas. Todo por POST:
-//   datos         { con_pdf }          -> prioridades y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir)
+//   datos         { con_pdf }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir)
 //   contenidos    { ordenes }          -> productos de cada pedido (hasta 40 por vez), así ETIK no necesita el token de la tienda
 //   productos                          -> catálogo, con el nombre tal como figura en los pedidos
+//   codigos       { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
 //   prioridad     { numero, quitar }   -> marca o desmarca un pedido como PRIORIDAD
 //   suelta        { pdf, contenido, referencia, order_number, prioridad } -> guarda una etiqueta suelta
 //   suelta-cambiar { id, prioridad } o { id, reponer: true } -> reponer: vuelve a salir en el próximo PDF
@@ -18,12 +19,14 @@ const numero = (x: unknown) => Number(String(x ?? "").replace(/\D/g, "")) || nul
 
 async function datos(storeId: number, b: any) {
   const s = db(), desde = new Date(Date.now() - DIAS_A_LA_VISTA * 864e5).toISOString();
-  const [p, e] = await Promise.all([
+  const [p, e, c] = await Promise.all([
     s.from("pedidos_prioridad").select("order_number,cliente_nombre,impresa_en").eq("store_id", storeId).order("creado_en", { ascending: false }).limit(1000),
     s.from("etiquetas_sueltas").select("*").eq("store_id", storeId).or(`impresa_en.is.null,impresa_en.gte.${desde}`).order("creado_en").limit(200),
+    s.from("etik_codigos").select("producto,codigo").eq("store_id", storeId),
   ]);
-  if (p.error || e.error) throw p.error ?? e.error;
+  if (p.error || e.error || c.error) throw p.error ?? e.error ?? c.error;
   return json({
+    codigos: Object.fromEntries(c.data.map((x) => [x.producto, x.codigo])),
     prioridades: p.data,
     sueltas: await Promise.all(e.data.map(async (x) => ({
       id: x.id, contenido: x.contenido, referencia: x.referencia, order_number: x.order_number, prioridad: x.prioridad, impresa_en: x.impresa_en,
@@ -53,6 +56,16 @@ async function productos(storeId: number) {
       return { nombre: es(p.name) + (valores.length ? ` (${valores.join(", ")})` : ""), valores };
     })),
   });
+}
+
+async function codigos(storeId: number, b: any) {
+  const filas = Object.entries(b.codigos && typeof b.codigos === "object" ? b.codigos : {}).slice(0, 200)
+    .map(([k, v]) => ({ store_id: storeId, producto: k.trim().slice(0, 200), codigo: String(v ?? "").trim().slice(0, 40) })).filter((x) => x.producto);
+  if (filas.length) {
+    const { error } = await db().from("etik_codigos").upsert(filas, { onConflict: "store_id,producto", ignoreDuplicates: !!b.solo_nuevos });
+    if (error) throw error;
+  }
+  return json({ ok: true });
 }
 
 async function prioridad(storeId: number, b: any) {
@@ -125,6 +138,7 @@ Deno.serve(async (req) => {
       case "POST datos": return await datos(storeId, b);
       case "POST contenidos": return await contenidos(storeId, b);
       case "POST productos": return await productos(storeId);
+      case "POST codigos": return await codigos(storeId, b);
       case "POST prioridad": return await prioridad(storeId, b);
       case "POST suelta": return await suelta(storeId, b);
       case "POST suelta-cambiar": return await cambiar(storeId, b);
