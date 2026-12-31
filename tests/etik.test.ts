@@ -6,7 +6,7 @@ import { leerPdf } from "../supabase/functions/_shared/pdfs.ts";
 
 test("contenido de una etiqueta suelta", () => {
   assert.deepEqual(validarContenido({ "Rodillera L": 1, " Rodillera L ": 2, "Codera S/M": "1" }).contenido, { "Rodillera L": 3, "Codera S/M": 1 });
-  for (const mal of [null, {}, [], { "": 1 }, { X: 0 }, { X: 1.5 }, { X: 21 }]) assert.ok(validarContenido(mal).error, JSON.stringify(mal));
+  for (const mal of [null, {}, [], { "": 1 }, { X: 0 }, { X: 1.5 }, { X: 501 }]) assert.ok(validarContenido(mal).error, JSON.stringify(mal));
 });
 
 test("prioridad: avisa si está cancelado o despachado", () => {

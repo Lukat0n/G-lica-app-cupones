@@ -4,11 +4,11 @@
 export function validarContenido(x: unknown): { contenido?: Record<string, number>; error?: string } {
   const pares = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : [];
   if (!pares.length) return { error: "Elegí qué producto va en el paquete" };
-  if (pares.length > 10) return { error: "Son demasiados productos para una etiqueta" };
+  if (pares.length > 40) return { error: "Son demasiados productos para una etiqueta" };
   const contenido = new Map<string, number>();
   for (const [k, v] of pares) {
     const nombre = k.trim().slice(0, 120), n = Number(v);
-    if (!nombre || !Number.isInteger(n) || n < 1 || n > 20) return { error: "Revisá el producto y la cantidad" };
+    if (!nombre || !Number.isInteger(n) || n < 1 || n > 500) return { error: "Revisá el producto y la cantidad" };
     contenido.set(nombre, (contenido.get(nombre) ?? 0) + n);
   }
   return { contenido: Object.fromEntries(contenido) };

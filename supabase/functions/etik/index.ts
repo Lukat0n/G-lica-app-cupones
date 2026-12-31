@@ -1,20 +1,25 @@
 // Lo que ETIK comparte entre todo el equipo. Header x-panel-key, igual que Llegadas. Todo por POST:
-//   datos         { con_pdf, version }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir o no tienen claves)
-//   contenidos    { ordenes }          -> productos de cada pedido (hasta 40 por vez), así ETIK no necesita el token de la tienda
-//   productos                          -> catálogo, con el nombre tal como figura en los pedidos
-//   codigos       { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
-//   prioridad     { numero, quitar }   -> marca o desmarca un pedido como PRIORIDAD
-//   suelta        { pdf, contenido, referencia, order_number, prioridad, claves } -> guarda una etiqueta suelta (claves: códigos que la identifican)
+//   datos          { version }        -> prioridades, códigos de producto y etiquetas guardadas (sueltas y en espera por stock)
+//   pdfs           { ids }            -> el PDF de esas etiquetas guardadas (hasta 20 por vez)
+//   contenidos     { ordenes }        -> productos, fecha y si está cancelado cada pedido (hasta 40 por vez)
+//   productos                         -> catálogo, con el nombre tal como figura en los pedidos
+//   codigos        { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
+//   prioridad      { numero, quitar } -> marca o desmarca un pedido como PRIORIDAD
+//   suelta         { pdf, contenido, referencia, order_number, prioridad, claves, espera, fecha } -> guarda una etiqueta
+//                  (claves: códigos que la identifican; espera: no hay stock)
 //   suelta-cambiar { id, prioridad } o { id, reponer: true } -> reponer: vuelve a salir en el próximo PDF
-//   suelta-quitar { id }
-//   listo         { sueltas, en_pdf, ordenes } -> salieron en un PDF (sueltas: se agregaron; en_pdf: ya venían en el PDF del día)
+//   suelta-quitar  { id }
+//   stock          { claves }         -> stock que queda y cuáles de esos rótulos ya salieron
+//   stock-guardar  { producto, cantidad } -> cantidad null: sin límite
+//   listo          { sueltas, en_pdf, ordenes, salidas } -> salieron en un PDF (sueltas: se agregaron; en_pdf: ya venían en el
+//                  PDF del día; salidas: todos los rótulos, para descontar el stock)
 import { db, TN } from "../_shared/tiendanube.ts";
 import { CORS, datosPedido, json, pedidoPorNumero, rol, texto, tiendaId } from "../_shared/equipo.ts";
 import { bajarPdf, BUCKET, leerPdf, subirPdf } from "../_shared/pdfs.ts";
 import { avisoPrioridad, validarClaves, validarContenido } from "../_shared/etik-logic.ts";
 
 const DIAS_IMPRESAS = 15; // las ya impresas se siguen mandando un tiempo: si aparecen en otro PDF, ETIK las reconoce
-const VERSION_MINIMA = 2; // versión de ETIK (lib/servidor.js). Una pestaña vieja abierta duplicaría etiquetas
+const VERSION_MINIMA = 3; // versión de ETIK (lib/servidor.js). Una pestaña vieja abierta duplicaría etiquetas
 const ahora = () => new Date().toISOString();
 const numero = (x: unknown) => Number(String(x ?? "").replace(/\D/g, "")) || null;
 
@@ -23,31 +28,69 @@ async function datos(storeId: number, b: any) {
   const s = db(), desde = new Date(Date.now() - DIAS_IMPRESAS * 864e5).toISOString();
   const [p, e, c] = await Promise.all([
     s.from("pedidos_prioridad").select("order_number,cliente_nombre,impresa_en").eq("store_id", storeId).order("creado_en", { ascending: false }).limit(1000),
-    s.from("etiquetas_sueltas").select("*").eq("store_id", storeId).or(`impresa_en.is.null,impresa_en.gte.${desde}`).order("creado_en").limit(1000),
+    s.from("etiquetas_sueltas").select("*").eq("store_id", storeId).or(`impresa_en.is.null,impresa_en.gte.${desde}`)
+      .order("impresa_en", { ascending: false, nullsFirst: true }).order("creado_en").limit(1000), // primero las que faltan imprimir
     s.from("etik_codigos").select("producto,codigo").eq("store_id", storeId),
   ]);
   if (p.error || e.error || c.error) throw p.error ?? e.error ?? c.error;
   return json({
     codigos: Object.fromEntries(c.data.map((x) => [x.producto, x.codigo])),
     prioridades: p.data,
-    sueltas: await Promise.all(e.data.map(async (x) => ({
+    sueltas: e.data.map((x) => ({
       id: x.id, contenido: x.contenido, referencia: x.referencia, order_number: x.order_number, prioridad: x.prioridad, impresa_en: x.impresa_en,
-      claves: x.claves, salio_sola: x.salio_sola,
-      ...(b.con_pdf && (!x.impresa_en || !x.claves) ? { pdf: await bajarPdf(x.etiqueta) } : {}),
-    }))),
+      claves: x.claves, salio_sola: x.salio_sola, espera: x.espera, fecha: x.fecha ?? x.creado_en,
+    })),
   });
+}
+
+async function pdfs(storeId: number, b: any) {
+  const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).slice(0, 20);
+  const { data, error } = await db().from("etiquetas_sueltas").select("id,etiqueta").eq("store_id", storeId).in("id", ids);
+  if (error) throw error;
+  return json({ pdfs: Object.fromEntries(await Promise.all(data.map(async (x) => [x.id, await bajarPdf(x.etiqueta)]))) });
 }
 
 async function contenidos(storeId: number, b: any) {
   const ordenes = [...new Set<number>((Array.isArray(b.ordenes) ? b.ordenes : []).map(Number).filter(Number.isInteger))].slice(0, 40);
-  const tn = await TN.para(storeId), pedidos: Record<string, unknown> = {};
+  const tn = await TN.para(storeId), pedidos: Record<string, unknown> = {}, fechas: Record<string, string> = {}, cancelados: number[] = [];
   for (let i = 0; i < ordenes.length; i += 5) {
     await Promise.all(ordenes.slice(i, i + 5).map(async (n) => {
-      const o = await pedidoPorNumero(tn, n);
-      if (o) pedidos[n] = (o.products ?? []).map((p: any) => ({ name: p.name, variant_values: p.variant_values, quantity: Number(p.quantity) || 1 }));
+      const r: any[] = await tn.req("GET", `/orders?q=${n}&per_page=50&fields=id,number,status,created_at,products`)
+        .catch((e) => { if (String(e).includes("-> 404")) return []; throw e; });
+      const o = r.find((x) => Number(x.number) === n);
+      if (!o) return;
+      pedidos[n] = (o.products ?? []).map((p: any) => ({ name: p.name, variant_values: p.variant_values, quantity: Number(p.quantity) || 1 }));
+      fechas[n] = o.created_at;
+      if (o.status === "cancelled") cancelados.push(n);
     }));
   }
-  return json({ pedidos });
+  return json({ pedidos, fechas, cancelados });
+}
+
+async function stock(storeId: number, b: any) {
+  const s = db(), claves = (Array.isArray(b.claves) ? b.claves : []).map(String).slice(0, 3000), salieron: string[] = [];
+  const { data, error } = await s.from("etik_stock").select("producto,cantidad").eq("store_id", storeId);
+  if (error) throw error;
+  for (let i = 0; i < claves.length; i += 200) {
+    const r = await s.from("etik_salidas").select("clave").eq("store_id", storeId).in("clave", claves.slice(i, i + 200));
+    if (r.error) throw r.error;
+    salieron.push(...r.data.map((x) => x.clave));
+  }
+  return json({ stock: Object.fromEntries(data.map((x) => [x.producto, x.cantidad])), salieron });
+}
+
+async function stockGuardar(storeId: number, b: any) {
+  const producto = texto(b.producto, 120), cantidad = Number(b.cantidad);
+  if (!producto) return json({ error: "Falta el producto" }, 400);
+  if (b.cantidad === null) {
+    const { error } = await db().from("etik_stock").delete().eq("store_id", storeId).eq("producto", producto);
+    if (error) throw error;
+    return json({ ok: true });
+  }
+  if (!Number.isInteger(cantidad) || cantidad < 0 || cantidad > 1_000_000) return json({ error: "Revisá la cantidad" }, 400);
+  const { error } = await db().from("etik_stock").upsert({ store_id: storeId, producto, cantidad, actualizado_en: ahora() }, { onConflict: "store_id,producto" });
+  if (error) throw error;
+  return json({ ok: true });
 }
 
 async function productos(storeId: number) {
@@ -94,11 +137,16 @@ async function suelta(storeId: number, b: any) {
   if (!pdf) return json({ error: "Ese archivo no es un PDF válido o pesa más de 5 MB" }, 400);
   const v = validarContenido(b.contenido);
   if (!v.contenido) return json({ error: v.error }, 400);
+  const claves = validarClaves(b.claves);
+  if (b.espera && claves?.flat().length) { // ya quedó en espera desde otra compu: no se guarda dos veces
+    const { data } = await db().from("etiquetas_sueltas").select("id").eq("store_id", storeId).eq("claves", JSON.stringify(claves)).is("impresa_en", null).limit(1).maybeSingle();
+    if (data) return json({ id: data.id });
+  }
   const id = crypto.randomUUID(), etiqueta = `${storeId}/suelta-${id}.pdf`;
   await subirPdf(etiqueta, pdf);
   const { error } = await db().from("etiquetas_sueltas").insert({
     id, store_id: storeId, contenido: v.contenido, referencia: texto(b.referencia, 80), order_number: numero(b.order_number), prioridad: !!b.prioridad, etiqueta,
-    claves: validarClaves(b.claves),
+    claves, espera: !!b.espera, fecha: Number.isNaN(Date.parse(b.fecha)) ? null : new Date(b.fecha).toISOString(),
   });
   if (error) {
     await db().storage.from(BUCKET).remove([etiqueta]).catch(() => {});
@@ -130,6 +178,14 @@ async function listo(storeId: number, b: any) {
     ordenes.length ? db().from("pedidos_prioridad").update({ impresa_en: ahora() }).eq("store_id", storeId).in("order_number", ordenes) : null,
   ]);
   for (const r of rs) if (r?.error) throw r.error;
+  const salidas = lista(b.salidas).flatMap((x: any) => {
+    const clave = texto(x?.clave, 80), { contenido } = validarContenido(x?.contenido);
+    return clave && contenido ? [{ clave, contenido }] : [];
+  });
+  if (salidas.length) {
+    const { error } = await db().rpc("etik_registrar_salidas", { p_store: storeId, p_salidas: salidas });
+    if (error) throw error;
+  }
   return json({ ok: true });
 }
 
@@ -142,6 +198,9 @@ Deno.serve(async (req) => {
     const storeId = await tiendaId();
     switch (ruta) {
       case "POST datos": return await datos(storeId, b);
+      case "POST pdfs": return await pdfs(storeId, b);
+      case "POST stock": return await stock(storeId, b);
+      case "POST stock-guardar": return await stockGuardar(storeId, b);
       case "POST contenidos": return await contenidos(storeId, b);
       case "POST productos": return await productos(storeId);
       case "POST codigos": return await codigos(storeId, b);
