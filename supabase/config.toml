@@ -14,3 +14,6 @@ verify_jwt = false
 
 [functions.llegadas]
 verify_jwt = false
+
+[functions.programados]
+verify_jwt = false

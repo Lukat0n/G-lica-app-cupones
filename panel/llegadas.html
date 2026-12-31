@@ -24,7 +24,7 @@ button:disabled{ opacity:.55; cursor:default }
 :focus-visible{ outline:3px solid var(--accion); outline-offset:2px }
 input,select,textarea{ min-height:44px; border:1px solid #B9CAD3; border-radius:10px; padding:9px 12px; background:#fff; width:100% }
 nav{ display:flex; gap:6px; margin:14px 0 }
-nav button{ flex:1; padding:9px 4px; font-size:15px }
+nav button{ flex:1 1 auto; padding:9px 5px; font-size:14px }
 nav button[aria-selected=true]{ background:var(--tinta); border-color:var(--tinta); color:#fff }
 .tarjeta{ background:#fff; border:1px solid var(--linea); border-radius:14px; padding:14px; margin:0 0 12px }
 .fila{ display:flex; gap:12px }
@@ -48,9 +48,9 @@ nav button[aria-selected=true]{ background:var(--tinta); border-color:var(--tint
 .etiqueta{ display:inline-block; background:var(--suave); color:#0E5870; font-weight:600; font-size:14px; border-radius:8px; padding:3px 9px; margin:4px 0 }
 .enviar{ background:var(--suave); border-radius:10px; padding:10px 12px; margin-top:12px; overflow-wrap:anywhere }
 h2{ font-size:17px; margin:20px 0 10px }
-#alta{ width:min(560px,94vw) }
-#alta form{ background:#fff; border-radius:14px; padding:18px; max-height:92vh; overflow:auto }
-#alta h2{ margin:0 0 14px; font-size:20px }
+#alta,#progDlg{ width:min(560px,94vw) }
+#alta form,#progDlg form{ background:#fff; border-radius:14px; padding:18px; max-height:92vh; overflow:auto }
+#alta h2,#progDlg h2{ margin:0 0 14px; font-size:20px }
 label.campo select,label.campo textarea{ margin-top:4px; font-weight:400 }
 .pieAlta{ position:sticky; bottom:-18px; background:#fff; margin:0 -18px -18px; padding:12px 18px 18px; border-top:1px solid var(--linea) }
 .pieAlta p{ margin:0 0 10px }
@@ -97,6 +97,7 @@ dialog button{ width:100% }
     <nav role="tablist">
       <button role="tab" data-tab="pendiente">Llegaron</button>
       <button role="tab" data-tab="por-llegar">Por llegar</button>
+      <button role="tab" data-tab="programados">Programados</button>
       <button role="tab" data-tab="resuelta">Resueltos</button>
     </nav>
     <div id="cola" aria-live="polite"></div>
@@ -133,6 +134,15 @@ dialog button{ width:100% }
   <div class="pieAlta"><p id="aMsg" role="alert" hidden></p>
   <div style="display:flex;gap:8px"><button type="button" id="cerrarAlta">Cancelar</button><button class="principal">Añadir</button></div></div>
 </form></dialog>
+<dialog id="progDlg" aria-labelledby="progTit"><form id="fProg">
+  <h2 id="progTit">Programar una entrega</h2>
+  <p class="gris" style="margin:0 0 14px">Solo pedidos de Cabify que todavía no salieron.</p>
+  <label class="campo">Número de pedido<input id="pNumero" inputmode="numeric" required></label>
+  <label class="campo">Día de entrega<input id="pFecha" type="date" required><span id="pDia" class="ayuda"></span></label>
+  <label class="campo">Nota (opcional)<input id="pNota" maxlength="300" placeholder="Ej.: después de las 14"></label>
+  <p id="pMsg" role="alert" class="error" hidden></p>
+  <div style="display:flex;gap:8px"><button type="button" id="cerrarProg" style="flex:1">Cancelar</button><button class="principal" style="flex:1">Programar</button></div>
+</form></dialog>
 <dialog id="visor"><div id="visorFotos"></div><button id="cerrarVisor">Cerrar</button></dialog>
 
 <script src="https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/ponyfill.js" defer></script>
@@ -149,7 +159,7 @@ let clave = mem.get("llegadas_clave"), yo = mem.get("llegadas_nombre"), tab = "p
 async function api(ruta, cuerpo, otraClave){
   let r;
   try{
-    r = await fetch(API + ruta, { method: cuerpo ? "POST" : "GET", headers: { "x-panel-key": otraClave ?? clave, ...(cuerpo ? { "Content-Type":"application/json" } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+    r = await fetch(ruta[0] === "/" ? API.replace("/llegadas/", ruta) : API + ruta, { method: cuerpo ? "POST" : "GET", headers: { "x-panel-key": otraClave ?? clave, ...(cuerpo ? { "Content-Type":"application/json" } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
   }catch(e){ throw new Error("Sin conexión. Probá de nuevo.") }
   const d = await r.json().catch(() => ({}));
   if(!r.ok){ const e = new Error(d.error || "Algo falló. Probá de nuevo."); e.status = r.status; throw e }
@@ -197,8 +207,18 @@ let datos = [];
 async function cargar(){
   const yoSoy = ++pedidoLista, q = $("q").value.trim();
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
-  $("q").hidden = tab === "por-llegar";
+  $("q").hidden = tab === "por-llegar" || tab === "programados";
   try{
+    if(tab === "programados"){
+      const d = await api("/programados/lista"); if(yoSoy !== pedidoLista) return;
+      const cuando = f => f === d.hoy ? "Hoy" : f < d.hoy ? "Atrasado: era para el " + diaLargo(f) : diaLargo(f)[0].toUpperCase() + diaLargo(f).slice(1);
+      $("lista").innerHTML = `<button class="principal" id="abrirProg" style="width:100%;margin-bottom:12px">Programar una entrega</button>` + (d.programados.length ? d.programados.map(p =>
+        `<article class="tarjeta" data-id="${p.id}"><div class="num">#${p.order_number}</div><div class="etiqueta">${cuando(p.fecha)}</div><div>${esc(p.cliente_nombre)}</div><div class="gris">${esc(p.productos)}</div>
+        ${p.nota ? `<div class="enviar">${esc(p.nota)}</div>` : ""}<div class="gris" style="margin-top:8px">${p.impresa ? "Su rótulo ya salió en ETIK." : p.guardada ? "ETIK tiene guardado su rótulo." : "Su rótulo todavía no pasó por ETIK."}${p.por ? " Cargó " + esc(p.por) + "." : ""}</div>
+        <div class="acciones">${wa(p)}<button data-quitar="/programados/quitar">${p.guardada && p.fecha > d.hoy ? "Entregar hoy" : "Quitar"}</button></div><p class="error" role="alert" hidden></p></article>`).join("")
+        : `<p class="vacio">No hay entregas programadas.</p>`);
+      return;
+    }
     if(tab === "por-llegar"){
       const d = await api("por-llegar"); if(yoSoy !== pedidoLista) return;
       const dias = iso => { const n = Math.floor((Date.now() - new Date(iso)) / 864e5); return n < 1 ? "hoy" : n === 1 ? "hace 1 día" : `hace ${n} días` };
@@ -239,11 +259,11 @@ $("lista").addEventListener("click", e => {
   if(e.target.closest("[data-reabrir]")) editar(e.target, { estado: "pendiente" });
   const x = e.target.closest("[data-quitar],[data-venta]");
   if(x){
-    const venta = x.hasAttribute("data-venta"), antes = venta ? "Crear la venta de $0" : "Quitar";
+    const venta = x.hasAttribute("data-venta"), antes = x.dataset.texto ??= x.textContent;
     if(!x.dataset.seguro){ x.dataset.seguro = 1; x.textContent = "¿Seguro? Tocá de nuevo"; setTimeout(() => { if(x.disabled) return; delete x.dataset.seguro; x.textContent = antes }, 4000); return }
-    x.disabled = true; x.textContent = venta ? "Creando la venta..." : "Quitando...";
+    x.disabled = true; x.textContent = venta ? "Creando la venta..." : "Un momento...";
     const p = x.closest("[data-id]").querySelector("[role=alert]");
-    api(venta ? "venta" : "quitar", { id: x.closest("[data-id]").dataset.id }).then(cargar).catch(async err => { if(venta && err.status) await cargar(); else { p.textContent = err.message; p.hidden = false; x.disabled = false; delete x.dataset.seguro; x.textContent = antes } });
+    api(venta ? "venta" : x.dataset.quitar || "quitar", { id: x.closest("[data-id]").dataset.id }).then(cargar).catch(async err => { if(venta && err.status) await cargar(); else { p.textContent = err.message; p.hidden = false; x.disabled = false; delete x.dataset.seguro; x.textContent = antes } });
   }
   const v = e.target.closest("[data-ver]");
   if(v){ const l = datos.find(x => x.id === v.closest("[data-id]").dataset.id); $("visorFotos").innerHTML = l.fotos.map(f => `<img src="${esc(f)}" alt="Foto del paquete">`).join(""); $("visor").showModal() }
@@ -257,6 +277,22 @@ $("lista").addEventListener("submit", async e => {
     await editar(e.target, { order_id: pedidos[0].order_id });
   }catch(err){ p.textContent = err.message; p.hidden = false }
 });
+// ---------- Programar una entrega ----------
+const diaLargo = f => new Date(f + "T12:00:00").toLocaleDateString("es-AR", { weekday:"long", day:"numeric", month:"long" });
+const isoEn = n => new Date(Date.now() + n*864e5).toLocaleDateString("en-CA", { timeZone:"America/Argentina/Buenos_Aires" });
+$("lista").addEventListener("click", e => {
+  if(!e.target.closest("#abrirProg")) return;
+  $("fProg").reset(); $("pDia").textContent = ""; $("pMsg").hidden = true; $("pFecha").min = isoEn(1); $("pFecha").max = isoEn(30); $("progDlg").showModal();
+});
+$("cerrarProg").addEventListener("click", () => $("progDlg").close());
+$("pFecha").addEventListener("change", () => { $("pDia").textContent = $("pFecha").value ? "Es " + diaLargo($("pFecha").value) + "." : "" });
+$("fProg").addEventListener("submit", async e => {
+  e.preventDefault(); const p = $("pMsg"), boton = e.submitter; p.hidden = true; if(boton) boton.disabled = true;
+  try{ await api("/programados/agregar", { numero: $("pNumero").value, fecha: $("pFecha").value, nota: $("pNota").value, por: yo }); $("progDlg").close(); cargar() }
+  catch(err){ p.textContent = err.message; p.hidden = false }
+  if(boton) boton.disabled = false;
+});
+
 // ---------- Añadir un cambio ----------
 const avisoAlta = (t, mal) => { const p = $("aMsg"); p.hidden = !t; p.className = mal ? "error" : "bien"; p.textContent = t };
 let productos = null, pedidoAlta = null;
