@@ -1,7 +1,7 @@
 // deno test -A tests/llegadas.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apareceCodigo, motivoDe, pistas, textoWhatsapp } from "../supabase/functions/_shared/llegadas-logic.ts";
+import { apareceCodigo, cuerpoVenta, direccionDe, motivoDe, pistas, textoWhatsapp, validarEnvio } from "../supabase/functions/_shared/llegadas-logic.ts";
 
 const U = 38360;
 
@@ -43,4 +43,27 @@ test("etiqueta de un cambio esperado, de cualquier correo", () => {
 
 test("mensaje para un cambio que todavía no llegó", () => {
   assert.match(textoWhatsapp("cambio", "Laura", 100, true), /Por el cambio de tu pedido #100: ¿ya pudiste despachar/);
+});
+
+const V = new Map([[11, "Rodillera, Talle L"]]);
+const DIR = { calle: "Falsa", numero: "123", piso: "", localidad: "", ciudad: "Paraná", provincia: "Entre Ríos", cp: "3100" };
+
+test("envío del cambio: valida producto, cantidad y dirección", () => {
+  const ok = validarEnvio({ items: [{ variant_id: 11, cantidad: 2, nombre: "otro nombre" }], direccion: DIR }, V);
+  assert.equal(ok.envio!.items[0].nombre, "Rodillera, Talle L"); // el nombre sale de la tienda, no de la pantalla
+  assert.match(validarEnvio({ items: [], direccion: DIR }, V).error!, /Elegí/);
+  assert.match(validarEnvio({ items: [{ variant_id: 99, cantidad: 1 }], direccion: DIR }, V).error!, /ya no está/);
+  assert.match(validarEnvio({ items: [{ variant_id: 11, cantidad: 0 }], direccion: DIR }, V).error!, /cantidades/);
+  assert.match(validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: { ...DIR, cp: "" } }, V).error!, /código postal/);
+});
+
+test("venta de $0: pagada, 100% de descuento, referencia al pedido original", () => {
+  const { envio } = validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: { ...DIR, numero: "" } }, V);
+  const c = cuerpoVenta(envio!, 37381, { nombre: "Laura María Pérez", email: "a@b.com", telefono: null });
+  assert.deepEqual([c.contact_name, c.contact_lastname, c.payment_status, c.discount, c.discount_type], ["Laura María", "Pérez", "paid", "100", "percentage"]);
+  assert.equal(c.note, "Cambio del pedido #37381");
+  assert.equal(c.shipping.shipping_address.number, "S/N");
+  assert.ok(!("contact_phone" in c));
+  assert.equal(cuerpoVenta(envio!, 1, { nombre: "Laura", email: "a@b.com", telefono: "+549" }).contact_lastname, "-");
+  assert.equal(direccionDe({ address: "Falsa", zipcode: "3100" }).cp, "3100");
 });

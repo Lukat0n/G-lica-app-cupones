@@ -38,6 +38,64 @@ export function apareceCodigo(codigo: string | null | undefined, texto: string, 
   return c.length >= 8 && [...barras, texto].some((x) => limpiarCodigo(x).includes(c));
 }
 
+// ---------- Venta de $0 para enviar el cambio ----------
+
+export type Direccion = {
+  calle: string; numero: string; piso: string; localidad: string; ciudad: string; provincia: string; cp: string;
+};
+export type Envio = { items: { variant_id: number; cantidad: number; nombre: string }[]; direccion: Direccion };
+
+const corto = (x: unknown, max = 120) => String(x ?? "").trim().slice(0, max);
+
+export const direccionDe = (a: any): Direccion => ({
+  calle: corto(a?.address), numero: corto(a?.number, 20), piso: corto(a?.floor, 40), localidad: corto(a?.locality),
+  ciudad: corto(a?.city), provincia: corto(a?.province), cp: corto(a?.zipcode, 12),
+});
+
+/** Revisa lo que mandó la pantalla. `variantes`: id -> nombre de lo que existe en la tienda. */
+export function validarEnvio(e: any, variantes: Map<number, string>): { envio?: Envio; error?: string } {
+  const items = (Array.isArray(e?.items) ? e.items : []).slice(0, 10).map((i: any) => ({
+    variant_id: Number(i?.variant_id), cantidad: Number(i?.cantidad), nombre: variantes.get(Number(i?.variant_id)) ?? "",
+  }));
+  if (!items.length) return { error: "Elegí qué producto hay que enviarle" };
+  if (items.some((i: any) => !i.nombre)) return { error: "Uno de los productos ya no está en la tienda" };
+  if (items.some((i: any) => !Number.isInteger(i.cantidad) || i.cantidad < 1 || i.cantidad > 20)) return { error: "Revisá las cantidades" };
+  const d = e?.direccion ?? {};
+  const direccion: Direccion = {
+    calle: corto(d.calle), numero: corto(d.numero, 20), piso: corto(d.piso, 40), localidad: corto(d.localidad),
+    ciudad: corto(d.ciudad), provincia: corto(d.provincia), cp: corto(d.cp, 12),
+  };
+  if (!direccion.calle || !direccion.ciudad || !direccion.provincia || !direccion.cp) {
+    return { error: "A la dirección le falta calle, ciudad, provincia o código postal" };
+  }
+  return { envio: { items, direccion } };
+}
+
+export const resumenEnvio = (e: Envio | null | undefined) => (e?.items ?? []).map((i) => `${i.cantidad} x ${i.nombre}`).join(", ");
+
+/** Pedido para la API: orden de compra pagada, con 100% de descuento y la dirección del cliente. */
+export function cuerpoVenta(e: Envio, pedido: number, contacto: { nombre: string; email: string; telefono: string | null }) {
+  const partes = contacto.nombre.trim().split(/\s+/).filter(Boolean);
+  const d = e.direccion;
+  return {
+    contact_name: partes.slice(0, -1).join(" ") || partes[0] || "Cliente",
+    contact_lastname: partes.length > 1 ? partes.at(-1)! : "-",
+    contact_email: contacto.email,
+    ...(contacto.telefono ? { contact_phone: contacto.telefono } : {}),
+    payment_status: "paid",
+    products: e.items.map((i) => ({ variant_id: i.variant_id, quantity: i.cantidad })),
+    discount: "100",
+    discount_type: "percentage",
+    note: `Cambio del pedido #${pedido}`,
+    shipping: {
+      cost: 0,
+      shipping_address: {
+        address: d.calle, number: d.numero || "S/N", floor: d.piso, locality: d.localidad, city: d.ciudad, province: d.provincia, zipcode: d.cp,
+      },
+    },
+  };
+}
+
 export type Motivo = "no_retirado" | "no_entregado" | "cambio" | "devolucion" | "sin_definir";
 export const MOTIVOS: Motivo[] = ["no_retirado", "no_entregado", "cambio", "devolucion", "sin_definir"];
 export const RESOLUCIONES = ["reenviado", "cambio_enviado", "plata_devuelta", "otro"];

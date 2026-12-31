@@ -172,6 +172,7 @@ Página `panel/llegadas.html`, pensada para el celular del depósito y para sopo
 - Si está claro qué pedido es, se guarda solo. Si no, pregunta. También se puede guardar sin identificar y asignarlo después.
 - **Llegaron**: pendientes, con foto, motivo, nota y botón de WhatsApp. **Por llegar**: los cambios y devoluciones que se añadieron a mano, y lo que el correo marcó como devuelto y todavía no se cargó. **Resueltos**: historial.
 - **Añadir cambio**: pedido, qué hay que hacer cuando llegue, código de la etiqueta (opcional) y a qué mail avisar. Cuando se carga la foto de ese paquete, pasa solo a Llegaron y sale el mail.
+- **Venta de $0**: si al añadir el cambio se eligió qué enviar, al llegar se crea una orden de compra pagada con 100% de descuento, con la dirección del pedido original (editable) y la nota "Cambio del pedido #N". Se crea con un botón; para que sea automática, `configuracion.llegadas_venta_auto = true`. La etiqueta se compra a mano en Envío Nube. Con total $0 no se genera cupón.
 - Clave propia del equipo: se crea desde la misma página con la clave del panel de cupones.
 - Las fotos quedan en el bucket privado `llegadas` de Supabase y se ven con links que vencen en 1 hora.
 
