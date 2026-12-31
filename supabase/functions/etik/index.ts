@@ -4,8 +4,8 @@
 //   contenidos     { ordenes }        -> productos, fecha y si está cancelado cada pedido (hasta 40 por vez)
 //   productos                         -> catálogo, con el nombre tal como figura en los pedidos
 //   codigos        { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
-//   prioridad      { numero, quitar, avisar } -> marca o desmarca un pedido como PRIORIDAD (avisar: si su etiqueta ya se
-//                  imprimió, deja un aviso)
+//   prioridad      { numero, quitar, avisar } -> marca o desmarca un pedido como PRIORIDAD (avisar: si ya se imprimió o
+//                  figura empaquetado, deja un aviso)
 //   avisos                            -> pendientes y los hechos de los últimos 2 días
 //   aviso          { numero, texto, prioridad } -> deja un aviso a logística (con número de pedido, con texto o con los dos)
 //   aviso-hecho    { id, deshacer }
@@ -130,13 +130,13 @@ async function prioridad(storeId: number, b: any) {
   const o = await buscarPedido(storeId, n);
   if (!o) return json({ error: `No encontré el pedido #${n} en Tiendanube` }, 404);
   // Si la etiqueta ya se imprimió, no va a decir PRIORIDAD: se avisa aparte y no queda como pendiente de imprimir
-  const avisado = !!b.avisar && o.impresa && !o.aviso;
+  const avisado = !!b.avisar && o.impresa && !o.aviso; // aunque quede como impresa, si aparece en un PDF sale primero igual
   await marcarPrioridad(storeId, o, avisado);
   if (avisado) await guardarAviso(storeId, o, null, true);
-  return json({ order_number: n, cliente_nombre: o.cliente_nombre, aviso: o.aviso, avisado, empaquetado: !o.aviso && !avisado && o.empaquetado });
+  return json({ order_number: n, cliente_nombre: o.cliente_nombre, aviso: o.aviso, avisado });
 }
 
-type Pedido = { order_number: number; cliente_nombre: string | null; productos: string | null; aviso: string | null; empaquetado: boolean; impresa: boolean };
+type Pedido = { order_number: number; cliente_nombre: string | null; productos: string | null; aviso: string | null; impresa: boolean };
 
 async function buscarPedido(storeId: number, n: number): Promise<Pedido | null> {
   const tn = await TN.para(storeId), p = await pedidoPorNumero(tn, n);
@@ -147,8 +147,8 @@ async function buscarPedido(storeId: number, n: number): Promise<Pedido | null> 
   ]);
   if (salio.error) throw salio.error;
   const { cliente_nombre, productos } = datosPedido(p);
-  // "unshipped" es empaquetado y sin despachar. Se marca al sacar el código, así que no asegura que esté impresa.
-  return { order_number: n, cliente_nombre, productos, aviso: avisoPrioridad(o), empaquetado: o.shipping_status === "unshipped", impresa: salio.data.length > 0 };
+  // "unshipped" es empaquetado y sin despachar: se toma como que la etiqueta ya está impresa
+  return { order_number: n, cliente_nombre, productos, aviso: avisoPrioridad(o), impresa: o.shipping_status === "unshipped" || salio.data.length > 0 };
 }
 
 async function marcarPrioridad(storeId: number, o: Pedido, impresa: boolean) {
@@ -176,7 +176,7 @@ async function aviso(storeId: number, b: any) {
   if (n && !o) return json({ error: `No encontré el pedido #${n} en Tiendanube` }, 404);
   const prioridad = !!o && b.prioridad !== false;
   // Si todavía no se imprimió, además sale primero en el PDF con PRIORIDAD escrito
-  if (prioridad && o) await marcarPrioridad(storeId, o, o.impresa || o.empaquetado);
+  if (prioridad && o) await marcarPrioridad(storeId, o, o.impresa);
   await guardarAviso(storeId, o, mensaje, prioridad);
   return json({ ok: true, aviso: o?.aviso ?? null });
 }
