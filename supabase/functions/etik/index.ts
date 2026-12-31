@@ -1,5 +1,5 @@
 // Lo que ETIK comparte entre todo el equipo. Header x-panel-key, igual que Llegadas. Todo por POST:
-//   datos         { con_pdf }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir o no tienen claves)
+//   datos         { con_pdf, version }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir o no tienen claves)
 //   contenidos    { ordenes }          -> productos de cada pedido (hasta 40 por vez), así ETIK no necesita el token de la tienda
 //   productos                          -> catálogo, con el nombre tal como figura en los pedidos
 //   codigos       { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
@@ -14,10 +14,12 @@ import { bajarPdf, BUCKET, leerPdf, subirPdf } from "../_shared/pdfs.ts";
 import { avisoPrioridad, validarClaves, validarContenido } from "../_shared/etik-logic.ts";
 
 const DIAS_IMPRESAS = 15; // las ya impresas se siguen mandando un tiempo: si aparecen en otro PDF, ETIK las reconoce
+const VERSION_MINIMA = 2; // versión de ETIK (lib/servidor.js). Una pestaña vieja abierta duplicaría etiquetas
 const ahora = () => new Date().toISOString();
 const numero = (x: unknown) => Number(String(x ?? "").replace(/\D/g, "")) || null;
 
 async function datos(storeId: number, b: any) {
+  if (!(Number(b.version) >= VERSION_MINIMA)) return json({ error: "hay una versión nueva de ETIK: recargá la página con F5" }, 426);
   const s = db(), desde = new Date(Date.now() - DIAS_IMPRESAS * 864e5).toISOString();
   const [p, e, c] = await Promise.all([
     s.from("pedidos_prioridad").select("order_number,cliente_nombre,impresa_en").eq("store_id", storeId).order("creado_en", { ascending: false }).limit(1000),
