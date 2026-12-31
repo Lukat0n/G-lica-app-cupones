@@ -6,13 +6,12 @@
 //   POST /programados/cruzar   -> { ordenes } -> qué rótulos posponer, cuáles sumar hoy (con su PDF) y cuáles quedan para otros días
 //   POST /programados/guardar  -> { order_number, pdf } -> guarda el rótulo pospuesto
 //   POST /programados/listo    -> { ids } -> salieron en el PDF de hoy
+//   POST /programados/reponer  -> { id } -> uno que ya salió hoy vuelve a sumarse al próximo PDF
 import { db, TN } from "../_shared/tiendanube.ts";
 import { CAMPOS, CORS, datosPedido, json, pedidoPorNumero, rol, texto, tiendaId } from "../_shared/equipo.ts";
 import { hoyAR, sumarDias } from "../_shared/logic.ts";
+import { bajarPdf, BUCKET, leerPdf, subirPdf } from "../_shared/pdfs.ts";
 import { errorFecha, motivoNoProgramable, type Programado, repartir, textoProgramado } from "../_shared/programados-logic.ts";
-
-const BUCKET = "etiquetas";
-const diaDe = (iso: string) => hoyAR(new Date(iso));
 
 /** Lo pendiente: futuro, de hoy, o atrasado sin imprimir (hasta 30 días). */
 async function activos(storeId: number): Promise<any[]> {
@@ -61,33 +60,20 @@ async function quitar(storeId: number, b: any) {
 async function cruzar(storeId: number, b: any) {
   const ordenes = (Array.isArray(b.ordenes) ? b.ordenes : []).map(Number).filter(Number.isInteger).slice(0, 2000);
   const hoy = hoyAR(), ps = await activos(storeId);
-  const r = repartir(ps as Programado[], ordenes, hoy, diaDe);
-  const conPdf = await Promise.all(r.hoy.map(async (p) => {
-    let pdf: string | null = null;
-    if (p.etiqueta && b.con_pdf) {
-      const { data } = await db().storage.from(BUCKET).download(p.etiqueta);
-      if (data) {
-        const bytes = new Uint8Array(await data.arrayBuffer());
-        let bin = "";
-        for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-        pdf = btoa(bin);
-      }
-    }
-    return { ...resumen(p), pdf };
-  }));
-  return json({ hoy, posponer: r.posponer.map(resumen), para_hoy: conPdf, en_pdf: r.enPdf.map(resumen), otros: r.otros.map(resumen) });
+  const r = repartir(ps as Programado[], ordenes, hoy);
+  const conPdf = await Promise.all(r.hoy.map(async (p) => ({ ...resumen(p), pdf: b.con_pdf ? await bajarPdf(p.etiqueta) : null })));
+  return json({ hoy, posponer: r.posponer.map(resumen), para_hoy: conPdf, en_pdf: r.enPdf.map(resumen), ya_salieron: r.yaSalieron.map(resumen), otros: r.otros.map(resumen) });
 }
 
 async function guardar(storeId: number, b: any) {
-  const s = db(), bytes = Uint8Array.from(atob(String(b.pdf ?? "")), (c) => c.charCodeAt(0));
-  if (bytes.length < 100 || bytes.length > 5_000_000 || String.fromCharCode(...bytes.subarray(0, 4)) !== "%PDF") return json({ error: "Rótulo inválido" }, 400);
+  const s = db(), bytes = leerPdf(b.pdf);
+  if (!bytes) return json({ error: "Rótulo inválido" }, 400);
   const { data: p, error } = await s.from("programados").select("id,etiqueta").eq("store_id", storeId).eq("order_number", Number(b.order_number))
     .gt("fecha", hoyAR()).maybeSingle();
   if (error) throw error;
   if (!p) return json({ error: "Ese pedido ya no está programado" }, 404);
   const path = `${storeId}/${p.id}.pdf`;
-  const { error: e1 } = await s.storage.from(BUCKET).upload(path, bytes, { contentType: "application/pdf", upsert: true });
-  if (e1) throw e1;
+  await subirPdf(path, bytes);
   const { error: e2 } = await s.from("programados").update({ etiqueta: path, etiqueta_en: new Date().toISOString() }).eq("id", p.id);
   if (e2) throw e2;
   return json({ ok: true });
@@ -100,6 +86,12 @@ async function listo(storeId: number, b: any) {
     if (error) throw error;
   }
   return json({ ok: true });
+}
+
+async function reponer(storeId: number, b: any) {
+  const { data, error } = await db().from("programados").update({ impresa_en: null }).eq("store_id", storeId).eq("id", String(b.id)).select("id").maybeSingle();
+  if (error) throw error;
+  return data ? json({ ok: true }) : json({ error: "Ya no está" }, 404);
 }
 
 Deno.serve(async (req) => {
@@ -125,6 +117,7 @@ Deno.serve(async (req) => {
       case "POST cruzar": return await cruzar(storeId, b);
       case "POST guardar": return await guardar(storeId, b);
       case "POST listo": return await listo(storeId, b);
+      case "POST reponer": return await reponer(storeId, b);
     }
     return json({ error: "No existe" }, 404);
   } catch (e) {

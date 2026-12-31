@@ -23,14 +23,14 @@ test("fecha: de mañana a 30 días", () => {
 test("reparto de rótulos día por día", () => {
   const p = (order_number: number, fecha: string, impresa_en: string | null = null) =>
     ({ id: String(order_number), order_number, fecha, impresa_en, etiqueta: "x", cliente_nombre: null });
-  const dia = (iso: string) => iso.slice(0, 10);
   const n = (xs: any[]) => xs.map((x) => x.order_number);
   const ps = [p(1, "2027-01-04"), p(2, "2027-01-05"), p(3, "2026-12-30"), p(4, "2026-12-31", "2026-12-31T12:00:00Z"), p(5, "2026-12-29", "2026-12-29T12:00:00Z")];
-  const jueves = repartir(ps, [1, 100], "2026-12-31", dia);
-  assert.deepEqual([n(jueves.posponer), n(jueves.hoy), n(jueves.otros)], [[1], [3, 4], [1, 2]]); // 3 quedó atrasado, 4 se regenera, 5 ya salió
-  const lunes = repartir(ps, [200], "2027-01-04", dia);
+  const jueves = repartir(ps, [1, 100], "2026-12-31");
+  assert.deepEqual([n(jueves.posponer), n(jueves.hoy), n(jueves.otros)], [[1], [3], [1, 2]]); // 3 quedó atrasado, 5 ya salió
+  assert.deepEqual(n(jueves.yaSalieron), [4]); // ya se imprimió hoy: no sale dos veces, se puede volver a pedir
+  const lunes = repartir(ps, [200], "2027-01-04");
   assert.deepEqual([n(lunes.posponer), n(lunes.hoy), n(lunes.otros)], [[], [1, 3], [2]]);
-  assert.deepEqual(n(repartir(ps, [1], "2027-01-04", dia).enPdf), [1]); // si ya viene en el PDF no se duplica
+  assert.deepEqual(n(repartir(ps, [1], "2027-01-04").enPdf), [1]); // si ya viene en el PDF no se duplica
 });
 
 test("mensaje al cliente", () => {

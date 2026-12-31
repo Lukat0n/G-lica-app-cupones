@@ -17,3 +17,6 @@ verify_jwt = false
 
 [functions.programados]
 verify_jwt = false
+
+[functions.etik]
+verify_jwt = false

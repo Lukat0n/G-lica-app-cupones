@@ -25,19 +25,20 @@ export function errorFecha(fecha: string, hoy: string): string | null {
 /**
  * Qué hacer con los rótulos al generar en ETIK.
  *  posponer: están en el PDF subido pero son para otro día
- *  hoy:      son para hoy (o quedaron atrasados) y no están en el PDF: hay que sumar el guardado
+ *  hoy:      son para hoy (o quedaron atrasados), no están en el PDF y falta imprimirlos: hay que sumar el guardado
  *  enPdf:    son para hoy y ya vienen en el PDF subido
+ *  yaSalieron: los de hoy que ya se imprimieron. No se suman solos: con un PDF por correo por día saldrían repetidos
  *  otros:    todos los que quedan para otros días
  */
-export function repartir(ps: Programado[], ordenes: number[], hoy: string, diaDe: (iso: string) => string) {
+export function repartir(ps: Programado[], ordenes: number[], hoy: string) {
   const subidas = new Set(ordenes);
   const futuros = ps.filter((p) => p.fecha > hoy);
-  // Una ya impresa se vuelve a incluir solo el mismo día, por si hay que generar el PDF de nuevo
-  const deHoy = ps.filter((p) => p.fecha <= hoy && (!p.impresa_en || diaDe(p.impresa_en) === hoy));
+  const deHoy = ps.filter((p) => p.fecha <= hoy), falta = (p: Programado) => !subidas.has(Number(p.order_number));
   return {
     posponer: futuros.filter((p) => subidas.has(Number(p.order_number))),
-    hoy: deHoy.filter((p) => !subidas.has(Number(p.order_number))),
-    enPdf: deHoy.filter((p) => subidas.has(Number(p.order_number))),
+    hoy: deHoy.filter((p) => falta(p) && !p.impresa_en),
+    enPdf: deHoy.filter((p) => !falta(p)),
+    yaSalieron: deHoy.filter((p) => falta(p) && p.impresa_en && p.fecha === hoy),
     otros: futuros,
   };
 }

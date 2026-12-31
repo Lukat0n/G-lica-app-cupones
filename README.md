@@ -176,6 +176,7 @@ Página `panel/llegadas.html`, pensada para el celular del depósito y para sopo
   - **Cambio**: se crea cuando llega el paquete, con un botón. Para que sea automática: `configuracion.llegadas_venta_auto = true`.
   - **Reenviar**: se crea en el momento, con los productos del pedido original. Pide confirmar si el pedido figura entregado, no está pagado o ya se reenvió.
 - **Programados**: pedidos de Cabify sin despachar que el cliente pidió recibir otro día (función `programados`). ETIK (repo gelica-etiquetas) guarda su rótulo en el bucket privado `etiquetas` y lo suma al PDF el día que corresponde.
+- **ETIK** (función `etik`): etiquetas sueltas con el producto elegido, pedidos con PRIORIDAD y productos de cada pedido, para que ETIK funcione en cualquier compu solo con la clave del equipo.
 - Clave propia del equipo: se crea desde la misma página con la clave del panel de cupones.
 - Las fotos quedan en el bucket privado `llegadas` de Supabase y se ven con links que vencen en 1 hora.
 
