@@ -29,6 +29,15 @@ export function pistas(texto: string, barras: string[], ultimoPedido: number): {
   };
 }
 
+/** Deja solo letras y números: "0001 97-8a" -> "0001978A" */
+export const limpiarCodigo = (x: unknown) => String(x ?? "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+
+/** ¿En la foto aparece el código de esta etiqueta? (sirve para cualquier correo) */
+export function apareceCodigo(codigo: string | null | undefined, texto: string, barras: string[]): boolean {
+  const c = limpiarCodigo(codigo);
+  return c.length >= 8 && [...barras, texto].some((x) => limpiarCodigo(x).includes(c));
+}
+
 export type Motivo = "no_retirado" | "no_entregado" | "cambio" | "devolucion" | "sin_definir";
 export const MOTIVOS: Motivo[] = ["no_retirado", "no_entregado", "cambio", "devolucion", "sin_definir"];
 export const RESOLUCIONES = ["reenviado", "cambio_enviado", "plata_devuelta", "otro"];
@@ -39,8 +48,9 @@ export function motivoDe(envio: { estado?: string; en_sucursal_desde?: string | 
   return envio.en_sucursal_desde ? "no_retirado" : "no_entregado";
 }
 
-export function textoWhatsapp(motivo: Motivo, nombre: string | null, pedido: number): string {
+export function textoWhatsapp(motivo: Motivo, nombre: string | null, pedido: number, esperada = false): string {
   const hola = `Hola${nombre ? " " + nombre.trim().split(/\s+/)[0] : ""}, te escribimos de GELICA.`;
+  if (esperada) return `${hola} Por ${motivo === "cambio" ? "el cambio" : "la devolución"} de tu pedido #${pedido}: ¿ya pudiste despachar el paquete?`;
   switch (motivo) {
     case "no_retirado":
       return `${hola} Tu pedido #${pedido} volvió a nuestro depósito porque se cumplió el plazo para retirarlo en la sucursal. ¿Querés que veamos cómo hacértelo llegar?`;

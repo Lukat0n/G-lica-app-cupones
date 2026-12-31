@@ -1,7 +1,7 @@
 // deno test -A tests/llegadas.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { motivoDe, pistas, textoWhatsapp } from "../supabase/functions/_shared/llegadas-logic.ts";
+import { apareceCodigo, motivoDe, pistas, textoWhatsapp } from "../supabase/functions/_shared/llegadas-logic.ts";
 
 const U = 38360;
 
@@ -31,4 +31,16 @@ test("motivo según lo que dijo el correo", () => {
 test("mensaje de WhatsApp con nombre de pila", () => {
   assert.match(textoWhatsapp("cambio", "Laura Pérez", 100), /^Hola Laura, .*#100 para el cambio/);
   assert.match(textoWhatsapp("sin_definir", null, 100), /^Hola, te escribimos/);
+});
+
+test("etiqueta de un cambio esperado, de cualquier correo", () => {
+  assert.ok(apareceCodigo("0005-0001 2345ab", "", ["000500012345AB"]));
+  assert.ok(apareceCodigo("000500012345AB", "Envío 0005 0001 2345 AB\nCórdoba", []));
+  assert.ok(!apareceCodigo("000500012345AB", "", ["000500099999ZZ"]));
+  assert.ok(!apareceCodigo("", "cualquier cosa", ["123"]));
+  assert.ok(!apareceCodigo("1234", "1234", ["1234"])); // muy corto para confiar
+});
+
+test("mensaje para un cambio que todavía no llegó", () => {
+  assert.match(textoWhatsapp("cambio", "Laura", 100, true), /Por el cambio de tu pedido #100: ¿ya pudiste despachar/);
 });
