@@ -43,7 +43,8 @@ export function apareceCodigo(codigo: string | null | undefined, texto: string, 
 export type Direccion = {
   calle: string; numero: string; piso: string; localidad: string; ciudad: string; provincia: string; cp: string;
 };
-export type Envio = { items: { variant_id: number; cantidad: number; nombre: string }[]; direccion: Direccion };
+export type Metodo = { shipping: string; shipping_carrier_name: string; shipping_option_code: string; shipping_option: string };
+export type Envio = { items: { variant_id: number; cantidad: number; nombre: string }[]; direccion: Direccion; metodo: Metodo };
 
 const corto = (x: unknown, max = 120) => String(x ?? "").trim().slice(0, max);
 
@@ -52,8 +53,8 @@ export const direccionDe = (a: any): Direccion => ({
   ciudad: corto(a?.city), provincia: corto(a?.province), cp: corto(a?.zipcode, 12),
 });
 
-/** Revisa lo que mandó la pantalla. `variantes`: id -> nombre de lo que existe en la tienda. */
-export function validarEnvio(e: any, variantes: Map<number, string>): { envio?: Envio; error?: string } {
+/** Revisa lo que mandó la pantalla. `variantes`: id -> nombre de lo que existe en la tienda. `metodos`: los de metodosPara(). */
+export function validarEnvio(e: any, variantes: Map<number, string>, metodos: (Metodo & { id: string })[]): { envio?: Envio; error?: string } {
   const items = (Array.isArray(e?.items) ? e.items : []).slice(0, 10).map((i: any) => ({
     variant_id: Number(i?.variant_id), cantidad: Number(i?.cantidad), nombre: variantes.get(Number(i?.variant_id)) ?? "",
   }));
@@ -68,35 +69,61 @@ export function validarEnvio(e: any, variantes: Map<number, string>): { envio?: 
   if (!direccion.calle || !direccion.ciudad || !direccion.provincia || !direccion.cp) {
     return { error: "A la dirección le falta calle, ciudad, provincia o código postal" };
   }
-  return { envio: { items, direccion } };
+  const m = metodos.find((x) => x.id === e?.metodo);
+  if (!m) return { error: "Elegí cómo se envía" };
+  const { shipping, shipping_carrier_name, shipping_option_code, shipping_option } = m;
+  return { envio: { items, direccion, metodo: { shipping, shipping_carrier_name, shipping_option_code, shipping_option } } };
 }
 
 export const resumenEnvio = (e: Envio | null | undefined) => (e?.items ?? []).map((i) => `${i.cantidad} x ${i.nombre}`).join(", ");
 
-/** Pedido para la API: orden de compra pagada, con 100% de descuento y la dirección del cliente. */
-export function cuerpoVenta(e: Envio, pedido: number, contacto: { nombre: string; email: string; telefono: string | null }) {
+// ---------- Cómo se envía ----------
+
+// Los códigos son los que Tiendanube pone en las ventas normales de esta tienda. Con shipping = "api_3603194" (Envío Nube)
+// la venta aparece en Envío Nube y el seguimiento se carga solo, igual que en una compra (probado en mayo de 2026 con E_CHANGE).
+const ENVIO_NUBE = { shipping: "api_3603194", shipping_carrier_name: "Envío Nube" };
+export const METODOS: (Metodo & { id: string })[] = [
+  { id: "clasico", ...ENVIO_NUBE, shipping_option_code: "ne-correo-arg-clasico-domicilio", shipping_option: "Envío Nube - Correo Argentino Clásico a domicilio" },
+  { id: "expreso", ...ENVIO_NUBE, shipping_option_code: "ne-correo-arg-expreso-domicilio", shipping_option: "Envío Nube - Correo Argentino Expreso a domicilio" },
+];
+
+/** Opciones para un pedido: primero la misma que eligió el cliente, si era a domicilio. */
+export function metodosPara(o: any): (Metodo & { id: string; nombre: string })[] {
+  const lista: (Metodo & { id: string; nombre: string })[] = [];
+  const opcion = corto(o?.shipping_option).replace(/\s*-\s*llega.*$/i, "");
+  if (/^api_\d+$/.test(String(o?.shipping ?? "")) && o.shipping_option_code && o.shipping_pickup_type === "ship") {
+    lista.push({
+      id: "original", shipping: o.shipping, shipping_carrier_name: corto(o.shipping_carrier_name) || "Envío Nube",
+      shipping_option_code: corto(o.shipping_option_code), shipping_option: opcion, nombre: `${opcion.replace(/^env[ií]o nube\s*-\s*/i, "")} (el que eligió)`,
+    });
+  }
+  for (const m of METODOS) {
+    if (!lista.some((x) => x.shipping_option_code === m.shipping_option_code)) lista.push({ ...m, nombre: m.shipping_option.replace("Envío Nube - ", "") });
+  }
+  return lista;
+}
+
+/** Venta pagada de $0. Los productos van con precio 0, así figuran en la venta y ETIK los lee. */
+export function cuerpoVenta(e: Envio, pedido: number, tipo: "cambio" | "reenvio", contacto: { nombre: string; email: string; telefono: string | null }, nota?: string | null) {
   const partes = contacto.nombre.trim().split(/\s+/).filter(Boolean);
   const d = e.direccion;
+  const direccion = {
+    first_name: partes.slice(0, -1).join(" ") || partes[0] || "Cliente", last_name: partes.length > 1 ? partes.at(-1)! : "-",
+    address: d.calle, number: d.numero, floor: d.piso || null, locality: d.localidad || null, city: d.ciudad, province: d.provincia,
+    zipcode: d.cp, country: "AR", phone: contacto.telefono ?? "",
+  };
   return {
-    contact_name: partes.slice(0, -1).join(" ") || partes[0] || "Cliente",
-    contact_lastname: partes.length > 1 ? partes.at(-1)! : "-",
-    contact_email: contacto.email,
-    ...(contacto.telefono ? { contact_phone: contacto.telefono } : {}),
-    payment_status: "paid",
-    products: e.items.map((i) => ({ variant_id: i.variant_id, quantity: i.cantidad })),
-    discount: "100",
-    discount_type: "percentage",
-    note: `Cambio del pedido #${pedido}`,
-    shipping: {
-      cost: 0,
-      shipping_address: {
-        address: d.calle, number: d.numero || "S/N", floor: d.piso, locality: d.localidad, city: d.ciudad, province: d.provincia, zipcode: d.cp,
-      },
-    },
+    currency: "ARS", language: "es", status: "open", gateway: "offline", payment_status: "paid",
+    inventory_behaviour: "bypass", send_confirmation_email: false, send_fulfillment_email: false,
+    products: e.items.map((i) => ({ variant_id: i.variant_id, quantity: i.cantidad, price: "0.00" })),
+    customer: { name: contacto.nombre.trim() || "Cliente", email: contacto.email, phone: contacto.telefono ?? "" },
+    billing_address: direccion, shipping_address: direccion,
+    ...e.metodo, shipping_pickup_type: "ship", shipping_cost_customer: 0,
+    note: `${tipo === "cambio" ? "CAMBIO" : "REENVÍO"} del pedido #${pedido}${nota ? `. ${nota.slice(0, 200)}` : ""}`,
   };
 }
 
-export type Motivo = "no_retirado" | "no_entregado" | "cambio" | "devolucion" | "sin_definir";
+export type Motivo = "no_retirado" | "no_entregado" | "cambio" | "devolucion" | "reenvio" | "sin_definir";
 export const MOTIVOS: Motivo[] = ["no_retirado", "no_entregado", "cambio", "devolucion", "sin_definir"];
 export const RESOLUCIONES = ["reenviado", "cambio_enviado", "plata_devuelta", "otro"];
 
@@ -116,6 +143,8 @@ export function textoWhatsapp(motivo: Motivo, nombre: string | null, pedido: num
       return `${hola} Tu pedido #${pedido} volvió a nuestro depósito porque el correo no pudo entregarlo. ¿Querés que veamos cómo hacértelo llegar?`;
     case "cambio":
       return `${hola} Ya nos llegó el paquete de tu pedido #${pedido} para el cambio. Te escribimos para coordinarlo.`;
+    case "reenvio":
+      return `${hola} Ya estamos preparando el reenvío de tu pedido #${pedido}.`;
     case "devolucion":
       return `${hola} Ya nos llegó el paquete de tu pedido #${pedido} por la devolución. Te escribimos para contarte cómo sigue.`;
     default:

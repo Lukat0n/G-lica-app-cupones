@@ -1,7 +1,7 @@
 // deno test -A tests/llegadas.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apareceCodigo, cuerpoVenta, direccionDe, motivoDe, pistas, textoWhatsapp, validarEnvio } from "../supabase/functions/_shared/llegadas-logic.ts";
+import { apareceCodigo, cuerpoVenta, direccionDe, metodosPara, motivoDe, pistas, textoWhatsapp, validarEnvio } from "../supabase/functions/_shared/llegadas-logic.ts";
 
 const U = 38360;
 
@@ -48,22 +48,37 @@ test("mensaje para un cambio que todavía no llegó", () => {
 const V = new Map([[11, "Rodillera, Talle L"]]);
 const DIR = { calle: "Falsa", numero: "123", piso: "", localidad: "", ciudad: "Paraná", provincia: "Entre Ríos", cp: "3100" };
 
-test("envío del cambio: valida producto, cantidad y dirección", () => {
-  const ok = validarEnvio({ items: [{ variant_id: 11, cantidad: 2, nombre: "otro nombre" }], direccion: DIR }, V);
+const M = metodosPara({});
+
+test("envío: valida producto, cantidad, dirección y método", () => {
+  const ok = validarEnvio({ items: [{ variant_id: 11, cantidad: 2, nombre: "otro nombre" }], direccion: DIR, metodo: "clasico" }, V, M);
   assert.equal(ok.envio!.items[0].nombre, "Rodillera, Talle L"); // el nombre sale de la tienda, no de la pantalla
-  assert.match(validarEnvio({ items: [], direccion: DIR }, V).error!, /Elegí/);
-  assert.match(validarEnvio({ items: [{ variant_id: 99, cantidad: 1 }], direccion: DIR }, V).error!, /ya no está/);
-  assert.match(validarEnvio({ items: [{ variant_id: 11, cantidad: 0 }], direccion: DIR }, V).error!, /cantidades/);
-  assert.match(validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: { ...DIR, cp: "" } }, V).error!, /código postal/);
+  const con = (x: object) => validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: DIR, metodo: "clasico", ...x }, V, M).error!;
+  assert.match(con({ items: [] }), /Elegí qué/);
+  assert.match(con({ items: [{ variant_id: 99, cantidad: 1 }] }), /ya no está/);
+  assert.match(con({ items: [{ variant_id: 11, cantidad: 0 }] }), /cantidades/);
+  assert.match(con({ direccion: { ...DIR, cp: "" } }), /código postal/);
+  assert.match(con({ metodo: "otro" }), /cómo se envía/);
 });
 
-test("venta de $0: pagada, 100% de descuento, referencia al pedido original", () => {
-  const { envio } = validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: { ...DIR, numero: "" } }, V);
-  const c = cuerpoVenta(envio!, 37381, { nombre: "Laura María Pérez", email: "a@b.com", telefono: null });
-  assert.deepEqual([c.contact_name, c.contact_lastname, c.payment_status, c.discount, c.discount_type], ["Laura María", "Pérez", "paid", "100", "percentage"]);
-  assert.equal(c.note, "Cambio del pedido #37381");
-  assert.equal(c.shipping.shipping_address.number, "S/N");
-  assert.ok(!("contact_phone" in c));
-  assert.equal(cuerpoVenta(envio!, 1, { nombre: "Laura", email: "a@b.com", telefono: "+549" }).contact_lastname, "-");
+test("métodos: primero el que eligió el cliente, solo si era a domicilio", () => {
+  const cabify = { shipping: "api_4219150", shipping_option: "Cabify Logistics - Entrega en menos de 24H", shipping_option_code: "42e7", shipping_carrier_name: "Cabify Logistics", shipping_pickup_type: "ship" };
+  assert.deepEqual(metodosPara(cabify).map((m) => m.id), ["original", "clasico", "expreso"]);
+  assert.equal(metodosPara(cabify)[0].shipping_carrier_name, "Cabify Logistics");
+  const clasico = { shipping: "api_3603194", shipping_option: "Envío Nube - Correo Argentino Clásico a domicilio - Llega entre el lunes y el jueves", shipping_option_code: "ne-correo-arg-clasico-domicilio", shipping_pickup_type: "ship" };
+  assert.deepEqual(metodosPara(clasico).map((m) => m.id), ["original", "expreso"]); // sin repetir
+  assert.equal(metodosPara(clasico)[0].shipping_option, "Envío Nube - Correo Argentino Clásico a domicilio");
+  assert.deepEqual(metodosPara({ ...clasico, shipping_pickup_type: "pickup" }).map((m) => m.id), ["clasico", "expreso"]);
+});
+
+test("venta de $0: igual a una venta normal de Envío Nube, pagada y sin mails", () => {
+  const { envio } = validarEnvio({ items: [{ variant_id: 11, cantidad: 1 }], direccion: DIR, metodo: "clasico" }, V, M);
+  const c = cuerpoVenta(envio!, 37381, "reenvio", { nombre: "Laura María Pérez", email: "a@b.com", telefono: null }, "Local cerrado");
+  assert.deepEqual([c.payment_status, c.products[0].price, c.shipping_cost_customer], ["paid", "0.00", 0]);
+  assert.deepEqual([c.shipping, c.shipping_option_code, c.shipping_carrier_name, c.shipping_pickup_type], ["api_3603194", "ne-correo-arg-clasico-domicilio", "Envío Nube", "ship"]);
+  assert.deepEqual([c.send_confirmation_email, c.send_fulfillment_email], [false, false]);
+  assert.deepEqual([c.shipping_address.first_name, c.shipping_address.last_name], ["Laura María", "Pérez"]);
+  assert.equal(c.note, "REENVÍO del pedido #37381. Local cerrado");
+  assert.equal(cuerpoVenta(envio!, 1, "cambio", { nombre: "Laura", email: "a@b.com", telefono: "+549" }).note, "CAMBIO del pedido #1");
   assert.equal(direccionDe({ address: "Falsa", zipcode: "3100" }).cp, "3100");
 });

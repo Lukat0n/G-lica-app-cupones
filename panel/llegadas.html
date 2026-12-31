@@ -18,7 +18,7 @@ header h1{ margin:0; font-size:22px }
 main,.adentro{ max-width:760px; margin:0 auto }
 main{ padding:0 16px }
 button,select,input,textarea{ font:inherit; color:inherit }
-button,.boton{ min-height:44px; border-radius:10px; border:1px solid var(--linea); background:#fff; padding:9px 14px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; color:var(--tinta) }
+button,.boton{ min-height:44px; border-radius:10px; border:1px solid var(--linea); background:#fff; padding:9px 14px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; text-align:center; color:var(--tinta) }
 .principal{ background:var(--accion); border-color:var(--accion); color:#fff }
 button:disabled{ opacity:.55; cursor:default }
 :focus-visible{ outline:3px solid var(--accion); outline-offset:2px }
@@ -108,6 +108,7 @@ dialog button{ width:100% }
 </main>
 <div class="barra" id="barra" hidden><div class="adentro">
   <button id="abrirAlta">Añadir cambio</button>
+  <button id="abrirReenvio">Reenviar</button>
   <input id="archivos" class="oculto" type="file" accept="image/*" multiple>
   <label for="archivos" class="boton principal">Cargar fotos</label>
 </div></div>
@@ -115,10 +116,11 @@ dialog button{ width:100% }
   <h2 id="altaTit">Añadir un cambio por llegar</h2>
   <label class="campo" style="margin-bottom:4px">Número de pedido<input id="aNumero" inputmode="numeric" required></label>
   <p id="aPedido" class="gris" style="margin:0 0 12px" aria-live="polite"></p>
-  <label class="campo">Tipo<select id="aMotivo"><option value="cambio">Cambio</option><option value="devolucion">Devolución</option></select></label>
+  <label class="campo" id="aTipo">Tipo<select id="aMotivo"><option value="cambio">Cambio</option><option value="devolucion">Devolución</option></select></label>
   <fieldset id="aEnvio"><legend>Qué hay que enviarle</legend>
     <div id="aItems"></div>
     <button type="button" id="otroItem" style="width:100%">Agregar otro producto</button>
+    <label class="campo" style="margin:14px 0 0">Cómo se envía<select id="aMetodo"><option value="">Se completa con el pedido</option></select></label>
     <details id="aDir"><summary id="aDirTxt" class="gris">La dirección se completa con el pedido</summary>
       <div class="dos" style="margin-top:12px">
         <label class="campo">Calle<input id="dCalle" maxlength="120"></label><label class="campo">Número<input id="dNumero" maxlength="20"></label>
@@ -128,11 +130,11 @@ dialog button{ width:100% }
     </details>
   </fieldset>
   <label class="campo">Nota (opcional)<textarea id="aNota" rows="2" maxlength="500"></textarea></label>
-  <label class="campo">Código de la etiqueta (opcional)<span class="ayuda">Si vuelve con una etiqueta nueva, así la reconoce aunque no diga el pedido.</span><input id="aCodigo" autocomplete="off" maxlength="60"></label>
+  <div id="aSoloCambio"><label class="campo">Código de la etiqueta (opcional)<span class="ayuda">Si vuelve con una etiqueta nueva, así la reconoce aunque no diga el pedido.</span><input id="aCodigo" autocomplete="off" maxlength="60"></label>
   <input id="aFoto" class="oculto" type="file" accept="image/*"><label for="aFoto" class="boton" style="margin:-4px 0 14px">Leer el código de una foto</label>
-  <label class="campo">Avisar a este mail<input id="aMail" type="email" required></label>
+  <label class="campo">Avisar a este mail<input id="aMail" type="email" required></label></div>
   <div class="pieAlta"><p id="aMsg" role="alert" hidden></p>
-  <div style="display:flex;gap:8px"><button type="button" id="cerrarAlta">Cancelar</button><button class="principal">Añadir</button></div></div>
+  <div style="display:flex;gap:8px"><button type="button" id="cerrarAlta">Cancelar</button><button class="principal" id="aOk">Añadir</button></div></div>
 </form></dialog>
 <dialog id="progDlg" aria-labelledby="progTit"><form id="fProg">
   <h2 id="progTit">Programar una entrega</h2>
@@ -149,7 +151,8 @@ dialog button{ width:100% }
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js" defer></script>
 <script>
 const API = "https://mbipihpxrjkfnpvtomca.supabase.co/functions/v1/llegadas/";
-const MOTIVOS = { sin_definir:"Elegir motivo", no_retirado:"No lo retiró de la sucursal", no_entregado:"No se pudo entregar", cambio:"Cambio", devolucion:"Devolución" };
+const MOTIVOS = { sin_definir:"Elegir motivo", no_retirado:"No lo retiró de la sucursal", no_entregado:"No se pudo entregar", cambio:"Cambio", devolucion:"Devolución", reenvio:"Reenvío" };
+const VENTA = l => `<a target="_blank" rel="noopener" href="https://gelica.mitiendanube.com/admin/orders/${Number(l.venta_id)}" style="color:inherit">Venta #${l.venta_numero}</a>`;
 const RESOLUCIONES = { reenviado:"Reenviado", cambio_enviado:"Cambio enviado", plata_devuelta:"Plata devuelta", otro:"Otro" };
 const $ = id => document.getElementById(id);
 const esc = x => String(x ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -162,7 +165,7 @@ async function api(ruta, cuerpo, otraClave){
     r = await fetch(ruta[0] === "/" ? API.replace("/llegadas/", ruta) : API + ruta, { method: cuerpo ? "POST" : "GET", headers: { "x-panel-key": otraClave ?? clave, ...(cuerpo ? { "Content-Type":"application/json" } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
   }catch(e){ throw new Error("Sin conexión. Probá de nuevo.") }
   const d = await r.json().catch(() => ({}));
-  if(!r.ok){ const e = new Error(d.error || "Algo falló. Probá de nuevo."); e.status = r.status; throw e }
+  if(!r.ok){ const e = new Error(d.error || "Algo falló. Probá de nuevo."); e.status = r.status; e.confirmar = d.confirmar; throw e }
   return d;
 }
 
@@ -188,15 +191,18 @@ const opciones = (o, v) => Object.entries(o).map(([k,t]) => `<option value="${k}
 function tarjeta(l){
   const foto = l.fotos.length ? `<button class="foto" data-ver aria-label="Ver foto"><img src="${esc(l.fotos[0])}" alt="" loading="lazy">${l.fotos.length>1?`<span>${l.fotos.length}</span>`:""}</button>` : "";
   const cab = l.order_number
-    ? `<div class="num">Llegó el #${l.order_number}</div>${l.esperado_en ? `<div class="etiqueta">${l.motivo==="devolucion"?"Devolución esperada":"Cambio esperado"}</div>` : ""}<div>${esc(l.cliente_nombre)}</div><div class="gris">${esc(l.productos)}</div>`
+    ? `<div class="num">${l.motivo === "reenvio" ? "Reenvío del" : "Llegó el"} #${l.order_number}</div>${l.esperado_en ? `<div class="etiqueta">${l.motivo==="devolucion"?"Devolución esperada":"Cambio esperado"}</div>` : ""}<div>${esc(l.cliente_nombre)}</div><div class="gris">${esc(l.productos)}</div>`
     : `<div class="num">Sin identificar</div><form class="escribir" data-asignar><input inputmode="numeric" placeholder="Número de pedido" aria-label="Número de pedido" required><button>Buscar</button></form>`;
   const enviar = !l.enviar ? "" : `<div class="enviar"><b>Enviarle:</b> ${esc(l.enviar)}${
-      l.venta_estado === "creada" ? `<div class="bien">Venta #${l.venta_numero ?? ""} creada. Comprá la etiqueta en Envío Nube.</div>`
+      l.venta_estado === "creada" ? `<div class="bien">${VENTA(l)} creada. Sacá la etiqueta como en cualquier venta.</div>`
       : l.venta_estado === "creando" ? `<div class="error">La venta quedó a medio crear. Fijate en Ventas de Tiendanube.</div>`
       : l.estado !== "pendiente" ? "" : `${l.venta_estado === "error" ? `<div class="error">${esc(l.venta_detalle)}</div>` : ""}<button data-venta style="width:100%;margin-top:8px">Crear la venta de $0</button>`}</div>`;
-  const pie = enviar + (l.estado === "resuelta"
+  const reenviar = l.estado !== "pendiente" || !l.order_number || l.enviar ? "" : l.ya_enviado
+    ? `<div class="enviar">Ya se le reenvió con la venta #${l.ya_enviado}.</div>`
+    : ["no_retirado","no_entregado"].includes(l.motivo) ? `<button data-reenviar="${l.order_number}" style="width:100%;margin-top:12px">Reenviar al cliente</button>` : "";
+  const pie = enviar + reenviar + (l.estado === "resuelta"
     ? `<div class="gris" style="margin-top:10px"><b>${RESOLUCIONES[l.resolucion]}</b> el ${fecha(l.resuelto_en)}${l.resuelto_por?" por "+esc(l.resuelto_por):""}. ${MOTIVOS[l.motivo]==="Elegir motivo"?"":MOTIVOS[l.motivo]+"."} ${esc(l.nota)}</div><div class="acciones">${wa(l)}<button data-reabrir>Volver a pendiente</button></div>`
-    : `<div class="acciones"><select data-motivo aria-label="Motivo">${opciones(MOTIVOS, l.motivo)}</select><select data-resolver aria-label="Marcar como resuelto"><option value="">Resolver como...</option>${opciones(RESOLUCIONES)}</select></div>
+    : `<div class="acciones"><select data-motivo aria-label="Motivo">${opciones(l.motivo === "reenvio" ? { reenvio: "Reenvío" } : Object.fromEntries(Object.entries(MOTIVOS).filter(([k]) => k !== "reenvio")), l.motivo)}</select><select data-resolver aria-label="Marcar como resuelto"><option value="">Resolver como...</option>${opciones(RESOLUCIONES)}</select></div>
        <input data-nota value="${esc(l.nota)}" placeholder="Nota" aria-label="Nota" maxlength="500" style="margin-top:8px">${l.esperado_en && l.avisar_a ? `<div class="gris" style="margin-top:8px">${l.avisado_en ? "Aviso enviado a " + esc(l.avisar_a) : "No se pudo mandar el aviso a " + esc(l.avisar_a)}</div>` : ""}<div class="opciones">${wa(l)}</div>`);
   return `<article class="tarjeta" data-id="${l.id}"><div class="fila">${foto}<div>${cab}<div class="gris">${fecha(l.llego_en, true)}${l.cargado_por?", cargó "+esc(l.cargado_por):""}</div></div></div>${pie}<p class="error" role="alert" hidden></p></article>`;
 }
@@ -295,31 +301,50 @@ $("fProg").addEventListener("submit", async e => {
 
 // ---------- Añadir un cambio ----------
 const avisoAlta = (t, mal) => { const p = $("aMsg"); p.hidden = !t; p.className = mal ? "error" : "bien"; p.textContent = t };
-let productos = null, pedidoAlta = null;
+let productos = null, pedidoAlta = null, modo = "cambio", forzar = false;
 const DIR = { calle:"dCalle", numero:"dNumero", piso:"dPiso", cp:"dCp", localidad:"dLocalidad", ciudad:"dCiudad", provincia:"dProvincia" };
-function linea(){
+const corto = n => n.replace(/\s*(fr[ií]o-calor|gelica)/gi, "").trim();
+function linea(id = "", cantidad = 1){
   const d = document.createElement("div"); d.className = "linea";
-  d.innerHTML = `<select aria-label="Producto"><option value="">${productos ? "Elegir producto" : "Cargando productos..."}</option>${(productos || []).map(p => `<option value="${p.id}">${esc(p.nombre.replace(/\s*(fr[ií]o-calor|gelica)/gi, "").trim())}</option>`).join("")}</select><input type="number" min="1" max="20" value="1" aria-label="Cantidad"><button type="button" >Sacar</button>`;
+  d.innerHTML = `<select aria-label="Producto"><option value="">${productos ? "Elegir producto" : "Cargando productos..."}</option>${(productos || []).map(p => `<option value="${p.id}"${p.id === id ? " selected" : ""}>${esc(corto(p.nombre))}</option>`).join("")}</select><input type="number" min="1" max="20" value="${cantidad}" aria-label="Cantidad"><button type="button">Sacar</button>`;
   d.querySelector("button").onclick = () => { if($("aItems").children.length > 1) d.remove(); else d.querySelector("select").value = "" };
   $("aItems").append(d);
 }
-$("otroItem").addEventListener("click", linea);
+$("otroItem").addEventListener("click", () => linea());
 const textoDir = () => { const v = k => $(DIR[k]).value.trim(); $("aDirTxt").textContent = v("calle") ? `Enviar a: ${[v("calle") + " " + v("numero"), v("piso"), v("ciudad"), v("provincia"), "CP " + v("cp")].filter(x => x.trim()).join(", ")}. Tocá para cambiar.` : "Falta la dirección. Tocá para completarla." };
 $("aDir").addEventListener("input", textoDir);
-$("aMotivo").addEventListener("change", () => { $("aEnvio").hidden = $("aMotivo").value !== "cambio" });
+$("aMotivo").addEventListener("change", () => { $("aEnvio").hidden = modo === "cambio" && $("aMotivo").value !== "cambio" });
 async function traerPedido(){
   const n = $("aNumero").value.replace(/\D/g, ""); if(!n || pedidoAlta === n) return;
-  pedidoAlta = n; $("aPedido").textContent = "Buscando el pedido...";
+  pedidoAlta = n; forzar = false; $("aPedido").textContent = "Buscando el pedido...";
   try{
     const d = await api("pedido", { numero: n }); if(pedidoAlta !== n) return;
     $("aPedido").textContent = `${d.cliente_nombre ?? ""}. Compró: ${d.productos ?? ""}`;
     for(const k in DIR) $(DIR[k]).value = d.direccion[k] ?? ""; textoDir(); avisoAlta("");
+    $("aMetodo").innerHTML = d.metodos.map(m => `<option value="${esc(m.id)}">${esc(m.nombre)}</option>`).join("");
+    const elegidos = [...$("aItems").children].map(x => [Number(x.querySelector("select").value) || "", x.querySelector("input").value]).filter(x => x[0]);
+    productos = d.productos_envio; $("aItems").innerHTML = "";
+    // En un reenvío va lo mismo que compró; en un cambio lo elige la persona
+    const lineas = modo === "reenvio" ? d.items.map(i => [i.variant_id, i.cantidad]) : elegidos;
+    if(lineas.length) lineas.forEach(x => linea(...x)); else linea();
+    if(d.retiro){ $("aDir").open = true; avisoAlta("Ese pedido era para retirar en sucursal. Revisá la dirección de entrega.", true) }
   }catch(err){ if(pedidoAlta === n){ pedidoAlta = null; $("aPedido").textContent = err.message } }
 }
 $("aNumero").addEventListener("change", traerPedido);
-$("abrirAlta").addEventListener("click", () => { $("fAlta").reset(); $("aEnvio").hidden = false; $("aDir").open = false; pedidoAlta = null; $("aPedido").textContent = ""; $("aDirTxt").textContent = "La dirección se completa con el pedido"; $("aItems").innerHTML = ""; linea();
-  if(!productos) api("productos").then(d => { productos = d.productos; $("aItems").innerHTML = ""; linea() }).catch(err => avisoAlta("No pude traer los productos. " + err.message, true));
-  avisoAlta(""); $("aMail").value = mem.get("llegadas_mail") || "hola@gelica.com.ar"; $("alta").showModal() });
+$("aNumero").addEventListener("input", () => { if(forzar){ forzar = false; $("aOk").textContent = "Crear la venta de $0" } });
+function abrirForm(m, numero = ""){
+  modo = m; forzar = false; const re = m === "reenvio";
+  $("fAlta").reset(); $("altaTit").textContent = re ? "Reenviar un pedido" : "Añadir un cambio por llegar"; $("aOk").textContent = re ? "Crear la venta de $0" : "Añadir";
+  $("aTipo").hidden = $("aSoloCambio").hidden = re; $("aMail").required = !re; $("aEnvio").hidden = false; $("aDir").open = false; pedidoAlta = null;
+  $("aPedido").textContent = ""; $("aDirTxt").textContent = "La dirección se completa con el pedido"; $("aMetodo").innerHTML = `<option value="">Se completa con el pedido</option>`;
+  $("aItems").innerHTML = ""; linea(); avisoAlta("");
+  if(!productos) api("productos").then(d => { if(productos) return; productos = d.productos; $("aItems").innerHTML = ""; linea() }).catch(err => avisoAlta("No pude traer los productos. " + err.message, true));
+  $("aMail").value = mem.get("llegadas_mail") || "hola@gelica.com.ar"; $("alta").showModal();
+  if(numero){ $("aNumero").value = numero; traerPedido() }
+}
+$("abrirAlta").addEventListener("click", () => abrirForm("cambio"));
+$("abrirReenvio").addEventListener("click", () => abrirForm("reenvio"));
+$("lista").addEventListener("click", e => { const x = e.target.closest("[data-reenviar]"); if(x) abrirForm("reenvio", x.dataset.reenviar) });
 $("cerrarAlta").addEventListener("click", () => $("alta").close());
 $("aFoto").addEventListener("change", async e => {
   const f = e.target.files[0]; e.target.value = ""; if(!f) return;
@@ -334,14 +359,25 @@ $("fAlta").addEventListener("submit", async e => {
   e.preventDefault(); const boton = e.submitter; if(boton) boton.disabled = true; avisoAlta("Buscando el pedido...");
   try{
     const mail = $("aMail").value.trim(); let envio = null;
-    if($("aMotivo").value === "cambio"){
+    if(modo === "reenvio" || $("aMotivo").value === "cambio"){
+      if(modo === "reenvio") await traerPedido();
       const items = [...$("aItems").children].map(d => ({ variant_id: Number(d.querySelector("select").value), cantidad: Number(d.querySelector("input").value) })).filter(i => i.variant_id);
-      if(!items.length && !$("aNota").value.trim()) throw new Error("Elegí qué producto enviarle, o dejá una nota si todavía no lo sabés.");
-      if(items.length){ await traerPedido(); if(!pedidoAlta) throw new Error("No encontré ese pedido en Tiendanube"); envio = { items, direccion: Object.fromEntries(Object.keys(DIR).map(k => [k, $(DIR[k]).value])) } }
+      if(modo === "cambio" && !items.length && !$("aNota").value.trim()) throw new Error("Elegí qué producto enviarle, o dejá una nota si todavía no lo sabés.");
+      if(items.length || modo === "reenvio"){ await traerPedido(); if(!pedidoAlta) throw new Error("No encontré ese pedido en Tiendanube"); envio = { items, metodo: $("aMetodo").value, direccion: Object.fromEntries(Object.keys(DIR).map(k => [k, $(DIR[k]).value])) } }
+    }
+    if(modo === "reenvio"){
+      avisoAlta("Creando la venta...");
+      const v = await api("reenviar", { envio, numero: $("aNumero").value, nota: $("aNota").value, por: yo, forzar });
+      $("alta").close(); tab = "resuelta"; $("q").value = ""; await cargar();
+      $("lista").insertAdjacentHTML("afterbegin", `<div class="tarjeta bien">${VENTA({ venta_id: v.venta_id, venta_numero: v.numero })} creada por $0. Ya la ve logística en Tiendanube.</div>`);
+      if(boton) boton.disabled = false; return;
     }
     await api("esperar", { envio, numero: $("aNumero").value, motivo: $("aMotivo").value, nota: $("aNota").value, codigo: $("aCodigo").value, avisar_a: mail, por: yo });
     mem.set("llegadas_mail", mail); $("alta").close(); tab = "por-llegar"; $("q").value = ""; cargar();
-  }catch(err){ avisoAlta(err.message, true) }
+  }catch(err){
+    if(err.confirmar){ forzar = true; $("aOk").textContent = "Sí, crear igual" }
+    avisoAlta(err.confirmar || err.message, true);
+  }
   if(boton) boton.disabled = false;
 });
 $("cerrarVisor").addEventListener("click", () => $("visor").close());

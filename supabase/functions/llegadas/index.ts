@@ -6,6 +6,7 @@
 //   POST /llegadas/esperar     -> { numero, motivo, nota, codigo, avisar_a, por } -> añade un cambio o devolución por llegar
 //   GET  /llegadas/productos   -> productos y talles para elegir qué enviar
 //   POST /llegadas/pedido      -> { numero } -> cliente y dirección del pedido original
+//   POST /llegadas/reenviar    -> { numero, envio, nota, por, forzar } -> crea ya la venta de $0 para reenviar un pedido
 //   POST /llegadas/venta       -> { id } -> crea la venta de $0 con lo que hay que enviar
 //   POST /llegadas/quitar      -> { id } -> saca un esperado
 //   POST /llegadas/buscar      -> { texto, barras, numero } -> pedidos posibles
@@ -16,7 +17,7 @@ import { CAMPOS, CORS, datosPedido, json, pedidoPorNumero, rol, texto, tiendaId 
 import { mandarMail, marcoMail } from "../_shared/mail.ts";
 import { nombreCorto } from "../_shared/recomendar.ts";
 import {
-  apareceCodigo, cuerpoVenta, direccionDe, type Envio, limpiarCodigo, type Motivo, motivoDe, MOTIVOS, pistas, resumenEnvio, RESOLUCIONES,
+  apareceCodigo, cuerpoVenta, direccionDe, type Envio, limpiarCodigo, metodosPara, type Motivo, motivoDe, MOTIVOS, pistas, resumenEnvio, RESOLUCIONES,
   textoWhatsapp, validarEnvio,
 } from "../_shared/llegadas-logic.ts";
 
@@ -75,37 +76,91 @@ async function variantes(tn: TN): Promise<{ id: number; nombre: string }[]> {
   }))).sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
 }
 
-/** Crea en Tiendanube la venta de $0 con lo que hay que enviar. Nunca crea dos para la misma llegada. */
-async function crearVenta(storeId: number, id: string): Promise<{ numero?: number; error?: string }> {
+/** Crea en Tiendanube la venta de $0 con lo que hay que enviar. Nunca crea dos para la misma fila. */
+async function crearVenta(storeId: number, id: string): Promise<{ numero?: number; venta_id?: number; error?: string }> {
   const s = db();
   const { data: l, error } = await s.from("llegadas").update({ venta_estado: "creando", venta_detalle: null })
     .eq("store_id", storeId).eq("id", id).eq("estado", "pendiente").in("venta_estado", ["pendiente", "error"]).select("*").maybeSingle();
   if (error) throw error;
   if (!l) return { error: "Esta venta ya se creó o se está creando" };
   const tn = await TN.para(storeId);
-  let borrador: number | null = null, confirmando = false;
+  let mandada = false;
   try {
     const o = await tn.req("GET", `/orders/${l.order_id}?fields=id,contact_name,contact_email,contact_phone,customer`);
     const email = o.contact_email || o.customer?.email;
-    if (!email) throw new Error("El pedido original no tiene mail");
-    const d = await tn.req("POST", "/draft_orders", cuerpoVenta(l.envio as Envio, l.order_number, {
+    if (!email) throw new Error("el pedido original no tiene mail");
+    const cuerpo = cuerpoVenta(l.envio as Envio, l.order_number, l.motivo === "cambio" ? "cambio" : "reenvio", {
       nombre: o.contact_name || o.customer?.name || l.cliente_nombre || "", email, telefono: o.contact_phone || o.customer?.phone || null,
-    }));
-    borrador = Number(d.id);
-    if (Number(d.total) !== 0) throw new Error(`Tiendanube la calculó en $${d.total} en vez de $0`);
-    confirmando = true;
-    const v = await tn.req("POST", `/draft_orders/${borrador}/confirm`);
-    await s.from("llegadas").update({ venta_estado: "creada", venta_id: Number(v.id), venta_numero: Number(v.number) || null }).eq("id", l.id);
-    return { numero: Number(v.number) || undefined };
+    }, l.nota);
+    mandada = true;
+    const v = await tn.req("POST", "/orders", cuerpo);
+    const { error: e2 } = await s.from("llegadas").update({ venta_estado: "creada", venta_id: Number(v.id), venta_numero: Number(v.number) }).eq("id", l.id);
+    if (e2) console.error("venta creada sin anotar", v.id, e2);
+    return { numero: Number(v.number), venta_id: Number(v.id) };
   } catch (e) {
-    console.error("venta de cambio", l.order_number, e);
-    if (borrador && !confirmando) await tn.req("DELETE", `/draft_orders/${borrador}`).catch(() => {});
-    const detalle = confirmando
-      ? "Tiendanube no confirmó la venta. Fijate en Ventas si quedó creada antes de reintentar."
-      : `No se pudo crear la venta: ${String((e as Error).message).slice(0, 200)}`;
+    console.error("venta de $0", l.order_number, e);
+    // Si Tiendanube la rechazó (4xx) seguro no se creó; ante un corte o error suyo no lo sabemos
+    const rechazo = /-> 4\d\d/.test(String(e));
+    const detalle = mandada && !rechazo
+      ? "Tiendanube no respondió bien. Fijate en Ventas si quedó creada antes de reintentar."
+      : `No se creó la venta: ${String((e as Error).message).replace(/^Tiendanube POST \/orders -> /, "").slice(0, 200)}`;
     await s.from("llegadas").update({ venta_estado: "error", venta_detalle: detalle }).eq("id", l.id);
     return { error: detalle };
   }
+}
+
+const CAMPOS_ENVIO = `${CAMPOS},status,payment_status,shipping_status,shipping,shipping_option,shipping_option_code,shipping_carrier_name,shipping_pickup_type`;
+
+/** Lo que se puede enviar: lo publicado más lo que tenía el pedido original (aunque ya no esté publicado). */
+async function opcionesEnvio(tn: TN, o: any) {
+  const lista = await variantes(tn), ids = new Set(lista.map((x) => x.id));
+  for (const p of o.products ?? []) {
+    const id = Number(p.variant_id);
+    if (id && !ids.has(id)) { ids.add(id); lista.push({ id, nombre: nombreCorto(String(p.name ?? "")) }); }
+  }
+  return lista;
+}
+
+/** Crea ya la venta de $0 para volver a mandarle un pedido a un cliente. */
+async function reenviar(storeId: number, b: any) {
+  const s = db(), tn = await TN.para(storeId), numero = Number(String(b.numero ?? "").replace(/\D/g, ""));
+  const encontrado = numero ? await pedidoPorNumero(tn, numero) : null;
+  if (!encontrado) return json({ error: "No encontré ese pedido en Tiendanube" }, 404);
+  const o = await tn.req("GET", `/orders/${encontrado.id}?fields=${CAMPOS_ENVIO}`);
+  const v = validarEnvio(b.envio, new Map((await opcionesEnvio(tn, o)).map((x) => [x.id, x.nombre])), metodosPara(o));
+  if (!v.envio) return json({ error: v.error }, 400);
+
+  const { data: filas, error } = await s.from("llegadas").select("id,estado,venta_estado,venta_numero,creado_en").eq("store_id", storeId).eq("order_id", Number(o.id));
+  if (error) throw error;
+  if (!b.forzar) {
+    const previa = (filas ?? []).find((f) => f.venta_estado === "creada");
+    if (previa) return json({ confirmar: `Para este pedido ya se creó la venta #${previa.venta_numero}. ¿Crear otra?` }, 409);
+    if (o.shipping_status === "delivered") return json({ confirmar: "Este pedido figura como entregado. ¿Reenviarlo igual?" }, 409);
+    if (o.payment_status !== "paid") return json({ confirmar: "Este pedido no figura pagado. ¿Reenviarlo igual?" }, 409);
+  }
+  const datos = { envio: v.envio, venta_estado: "pendiente", nota: texto(b.nota, 500) };
+  const abierta = (filas ?? []).find((f) => f.estado !== "resuelta");
+  let id: string;
+  if (abierta?.estado === "esperada") return json({ error: "Ese pedido tiene un cambio por llegar. Quitalo de Por llegar si querés reenviarlo ahora." }, 409);
+  if (abierta) {
+    // Si el paquete ya volvió y está en Llegaron, el reenvío resuelve esa llegada
+    const { data, error } = await s.from("llegadas").update(datos.nota ? datos : { envio: datos.envio, venta_estado: datos.venta_estado })
+      .eq("id", abierta.id).or("venta_estado.is.null,venta_estado.in.(pendiente,error,creada)").select("id").maybeSingle();
+    if (error) throw error;
+    if (!data) return json({ error: "Esa venta se está creando" }, 409);
+    id = data.id;
+  } else {
+    const { data, error } = await s.from("llegadas").insert({
+      store_id: storeId, ...datosPedido(o), motivo: "reenvio", ...datos, cargado_por: texto(b.por, 40), llego_en: new Date().toISOString(),
+    }).select("id").single();
+    if (error?.code === "23505") return json({ error: "Ese reenvío ya se está cargando" }, 409);
+    if (error) throw error;
+    id = data.id;
+  }
+  const r = await crearVenta(storeId, id);
+  if (r.error) return json({ error: `${r.error} Quedó en Llegaron para reintentar.` }, 502);
+  await s.from("llegadas").update({ estado: "resuelta", resolucion: "reenviado", resuelto_por: texto(b.por, 40), resuelto_en: new Date().toISOString() }).eq("id", id);
+  return json(r);
 }
 
 const esc = (x: unknown) => String(x ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -121,7 +176,7 @@ async function avisar(l: any): Promise<boolean> {
   const parrafos = [
     `<b style="color:#1D2730">${esc(l.cliente_nombre)}</b><br>${esc(l.productos)}`,
     ...(l.envio ? [`<b style="color:#1D2730">Para enviarle:</b> ${esc(resumenEnvio(l.envio))}<br>${
-      l.venta_estado === "creada" ? `Venta #${esc(l.venta_numero)} creada por $0. Falta comprar la etiqueta en Envío Nube.`
+      l.venta_estado === "creada" ? `Venta #${esc(l.venta_numero)} creada por $0. Ya está en Tiendanube para sacar la etiqueta.`
       : l.venta_estado === "error" ? esc(l.venta_detalle) : "Creá la venta de $0 desde Llegadas."}`] : []),
     ...(l.nota ? [`<b style="color:#1D2730">Anotaste:</b> ${esc(l.nota)}`] : []),
     `Lo recibió ${esc(l.cargado_por || "el depósito")}.`,
@@ -205,7 +260,8 @@ async function esperar(storeId: number, b: any) {
   if (!o) return json({ error: "No encontré ese pedido en Tiendanube" }, 404);
   let envio: Envio | null = null;
   if (b.motivo === "cambio" && b.envio) {
-    const v = validarEnvio(b.envio, new Map((await variantes(tn)).map((x) => [x.id, x.nombre])));
+    const completo = await tn.req("GET", `/orders/${o.id}?fields=${CAMPOS_ENVIO}`);
+    const v = validarEnvio(b.envio, new Map((await opcionesEnvio(tn, completo)).map((x) => [x.id, x.nombre])), metodosPara(completo));
     if (!v.envio) return json({ error: v.error }, 400);
     envio = v.envio;
   }
@@ -241,6 +297,9 @@ async function lista(storeId: number, url: URL) {
   else c = c.eq("estado", estado);
   const { data, error, count } = await c;
   if (error) throw error;
+  // Si para un pendiente ya se creó una venta desde otra fila, se avisa para no reenviar dos veces
+  const pend = (data ?? []).filter((l) => l.estado === "pendiente" && l.order_id).map((l) => l.order_id);
+  const { data: ventas } = pend.length ? await s.from("llegadas").select("id,order_id,venta_numero").eq("store_id", storeId).eq("venta_estado", "creada").in("order_id", pend) : { data: [] };
   const paths = (data ?? []).flatMap((l) => l.fotos);
   const { data: firmadas } = paths.length ? await s.storage.from(BUCKET).createSignedUrls(paths, 3600) : { data: [] };
   const urls = new Map((firmadas ?? []).map((f) => [f.path, f.signedUrl]));
@@ -249,6 +308,7 @@ async function lista(storeId: number, url: URL) {
     llegadas: (data ?? []).map((l) => ({
       ...l, fotos: l.fotos.map((p: string) => urls.get(p)).filter(Boolean),
       enviar: resumenEnvio(l.envio), whatsapp: linkWa(l),
+      ya_enviado: l.estado === "pendiente" ? (ventas ?? []).find((v) => v.order_id === l.order_id && v.id !== l.id)?.venta_numero ?? null : null,
     })),
   });
 }
@@ -258,7 +318,8 @@ async function porLlegar(storeId: number) {
   const [{ data: dev, error }, { data: ya, error: e2 }, { data: esp, error: e3 }] = await Promise.all([
     s.from("envios").select("order_id,order_number,cliente_nombre,devuelto_en,en_sucursal_desde,estado,url").eq("store_id", storeId)
       .eq("estado", "devuelto").order("devuelto_en", { ascending: false }).limit(500),
-    s.from("llegadas").select("order_id").eq("store_id", storeId).not("order_id", "is", null)
+    // Un reenvío no cuenta como llegada: el paquete original todavía tiene que volver
+    s.from("llegadas").select("order_id").eq("store_id", storeId).not("order_id", "is", null).neq("motivo", "reenvio")
       .gte("creado_en", new Date(Date.now() - 90 * 86_400_000).toISOString()).limit(1000),
     s.from("llegadas").select("id,order_number,cliente_nombre,cliente_telefono,productos,motivo,nota,codigo,envio,avisar_a,esperado_por,esperado_en")
       .eq("store_id", storeId).eq("estado", "esperada").order("esperado_en").limit(500),
@@ -333,9 +394,16 @@ Deno.serve(async (req) => {
       case "GET productos": return json({ productos: await variantes(await TN.para(storeId)) });
       case "POST pedido": {
         const n = Number(String(b.numero ?? "").replace(/\D/g, ""));
-        const o = n ? await pedidoPorNumero(await TN.para(storeId), n) : null;
-        return o ? json({ ...datosPedido(o), direccion: direccionDe(o.shipping_address) }) : json({ error: "No encontré ese pedido en Tiendanube" }, 404);
+        const tn = await TN.para(storeId), e = n ? await pedidoPorNumero(tn, n) : null;
+        if (!e) return json({ error: "No encontré ese pedido en Tiendanube" }, 404);
+        const o = await tn.req("GET", `/orders/${e.id}?fields=${CAMPOS_ENVIO}`);
+        return json({
+          ...datosPedido(o), direccion: direccionDe(o.shipping_address), retiro: o.shipping_pickup_type === "pickup",
+          metodos: metodosPara(o).map((m) => ({ id: m.id, nombre: m.nombre })), productos_envio: await opcionesEnvio(tn, o),
+          items: (o.products ?? []).filter((p: any) => p.variant_id).map((p: any) => ({ variant_id: Number(p.variant_id), cantidad: Number(p.quantity) || 1 })),
+        });
       }
+      case "POST reenviar": return await reenviar(storeId, b);
       case "POST venta": {
         const v = await crearVenta(storeId, String(b.id));
         return v.error ? json(v, 409) : json(v);
