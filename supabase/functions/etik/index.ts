@@ -1,27 +1,27 @@
 // Lo que ETIK comparte entre todo el equipo. Header x-panel-key, igual que Llegadas. Todo por POST:
-//   datos         { con_pdf }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir)
+//   datos         { con_pdf }          -> prioridades, códigos de producto y etiquetas sueltas (con_pdf: trae el PDF de las que faltan imprimir o no tienen claves)
 //   contenidos    { ordenes }          -> productos de cada pedido (hasta 40 por vez), así ETIK no necesita el token de la tienda
 //   productos                          -> catálogo, con el nombre tal como figura en los pedidos
 //   codigos       { codigos, solo_nuevos } -> guarda el código de cada producto (solo_nuevos: no pisa los que ya están)
 //   prioridad     { numero, quitar }   -> marca o desmarca un pedido como PRIORIDAD
-//   suelta        { pdf, contenido, referencia, order_number, prioridad } -> guarda una etiqueta suelta
+//   suelta        { pdf, contenido, referencia, order_number, prioridad, claves } -> guarda una etiqueta suelta (claves: códigos que la identifican)
 //   suelta-cambiar { id, prioridad } o { id, reponer: true } -> reponer: vuelve a salir en el próximo PDF
 //   suelta-quitar { id }
-//   listo         { sueltas, ordenes } -> salieron en un PDF
+//   listo         { sueltas, en_pdf, ordenes } -> salieron en un PDF (sueltas: se agregaron; en_pdf: ya venían en el PDF del día)
 import { db, TN } from "../_shared/tiendanube.ts";
 import { CORS, datosPedido, json, pedidoPorNumero, rol, texto, tiendaId } from "../_shared/equipo.ts";
 import { bajarPdf, BUCKET, leerPdf, subirPdf } from "../_shared/pdfs.ts";
-import { avisoPrioridad, validarContenido } from "../_shared/etik-logic.ts";
+import { avisoPrioridad, validarClaves, validarContenido } from "../_shared/etik-logic.ts";
 
-const DIAS_A_LA_VISTA = 3; // las ya impresas se siguen viendo unos días, por si hay que volver a sacarlas
+const DIAS_IMPRESAS = 15; // las ya impresas se siguen mandando un tiempo: si aparecen en otro PDF, ETIK las reconoce
 const ahora = () => new Date().toISOString();
 const numero = (x: unknown) => Number(String(x ?? "").replace(/\D/g, "")) || null;
 
 async function datos(storeId: number, b: any) {
-  const s = db(), desde = new Date(Date.now() - DIAS_A_LA_VISTA * 864e5).toISOString();
+  const s = db(), desde = new Date(Date.now() - DIAS_IMPRESAS * 864e5).toISOString();
   const [p, e, c] = await Promise.all([
     s.from("pedidos_prioridad").select("order_number,cliente_nombre,impresa_en").eq("store_id", storeId).order("creado_en", { ascending: false }).limit(1000),
-    s.from("etiquetas_sueltas").select("*").eq("store_id", storeId).or(`impresa_en.is.null,impresa_en.gte.${desde}`).order("creado_en").limit(200),
+    s.from("etiquetas_sueltas").select("*").eq("store_id", storeId).or(`impresa_en.is.null,impresa_en.gte.${desde}`).order("creado_en").limit(1000),
     s.from("etik_codigos").select("producto,codigo").eq("store_id", storeId),
   ]);
   if (p.error || e.error || c.error) throw p.error ?? e.error ?? c.error;
@@ -30,7 +30,8 @@ async function datos(storeId: number, b: any) {
     prioridades: p.data,
     sueltas: await Promise.all(e.data.map(async (x) => ({
       id: x.id, contenido: x.contenido, referencia: x.referencia, order_number: x.order_number, prioridad: x.prioridad, impresa_en: x.impresa_en,
-      ...(b.con_pdf && !x.impresa_en ? { pdf: await bajarPdf(x.etiqueta) } : {}),
+      claves: x.claves, salio_sola: x.salio_sola,
+      ...(b.con_pdf && (!x.impresa_en || !x.claves) ? { pdf: await bajarPdf(x.etiqueta) } : {}),
     }))),
   });
 }
@@ -71,6 +72,7 @@ async function codigos(storeId: number, b: any) {
 async function prioridad(storeId: number, b: any) {
   const n = numero(b.numero);
   if (!n) return json({ error: "Poné el número de pedido" }, 400);
+  if (/[a-z]/i.test(String(b.numero))) return json({ error: "Ese número es de un envío cargado a mano, no de un pedido. Cargalo como etiqueta suelta con PRIORIDAD." }, 400);
   if (b.quitar) {
     const { error } = await db().from("pedidos_prioridad").delete().eq("store_id", storeId).eq("order_number", n);
     if (error) throw error;
@@ -94,6 +96,7 @@ async function suelta(storeId: number, b: any) {
   await subirPdf(etiqueta, pdf);
   const { error } = await db().from("etiquetas_sueltas").insert({
     id, store_id: storeId, contenido: v.contenido, referencia: texto(b.referencia, 80), order_number: numero(b.order_number), prioridad: !!b.prioridad, etiqueta,
+    claves: validarClaves(b.claves),
   });
   if (error) {
     await db().storage.from(BUCKET).remove([etiqueta]).catch(() => {});
@@ -103,7 +106,7 @@ async function suelta(storeId: number, b: any) {
 }
 
 async function cambiar(storeId: number, b: any) {
-  const cambio = b.reponer ? { impresa_en: null } : { prioridad: !!b.prioridad };
+  const cambio = b.reponer ? { impresa_en: null, salio_sola: null } : { prioridad: !!b.prioridad };
   const { data, error } = await db().from("etiquetas_sueltas").update(cambio).eq("store_id", storeId).eq("id", String(b.id)).select("id").maybeSingle();
   if (error) throw error;
   return data ? json({ ok: true }) : json({ error: "Esa etiqueta ya no está" }, 404);
@@ -118,9 +121,10 @@ async function quitar(storeId: number, b: any) {
 
 async function listo(storeId: number, b: any) {
   const lista = (x: unknown) => (Array.isArray(x) ? x : []).slice(0, 2000);
-  const sueltas = lista(b.sueltas).map(String), ordenes = lista(b.ordenes).map(Number).filter(Number.isInteger);
+  const sueltas = lista(b.sueltas).map(String), enPdf = lista(b.en_pdf).map(String), ordenes = lista(b.ordenes).map(Number).filter(Number.isInteger);
   const rs = await Promise.all([
-    sueltas.length ? db().from("etiquetas_sueltas").update({ impresa_en: ahora() }).eq("store_id", storeId).in("id", sueltas) : null,
+    sueltas.length ? db().from("etiquetas_sueltas").update({ impresa_en: ahora(), salio_sola: true }).eq("store_id", storeId).in("id", sueltas) : null,
+    enPdf.length ? db().from("etiquetas_sueltas").update({ impresa_en: ahora(), salio_sola: false }).eq("store_id", storeId).in("id", enPdf) : null,
     ordenes.length ? db().from("pedidos_prioridad").update({ impresa_en: ahora() }).eq("store_id", storeId).in("order_number", ordenes) : null,
   ]);
   for (const r of rs) if (r?.error) throw r.error;

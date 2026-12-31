@@ -20,3 +20,9 @@ export function avisoPrioridad(o: { status?: string; shipping_status?: string })
   if (/^(shipped|fulfilled|delivered)$/.test(o.shipping_status ?? "")) return "Ojo: ese pedido figura como despachado.";
   return null;
 }
+
+/** Códigos que identifican el rótulo, una lista por página. Lo que no tenga esa forma se descarta. */
+export function validarClaves(x: unknown): string[][] | null {
+  if (!Array.isArray(x) || !x.length || x.length > 50) return null;
+  return x.map((pagina) => (Array.isArray(pagina) ? pagina : []).filter((c) => typeof c === "string" && c.length <= 64).slice(0, 20));
+}
